@@ -230,7 +230,7 @@ async function pruebas() {
     contiene(t, 'TIENDA_DEMO', '777', 'estrella', 'github.com/kokesaurio');
     const archivo = JSON.parse(fs.readFileSync(path.join(dirTemp, 'cuentas.json'), 'utf8'));
     if (!archivo.cuentas['777'].refresh_token) throw new Error('no guardó refresh');
-    if ((fs.statSync(path.join(dirTemp, 'cuentas.json')).mode & 0o777) !== 0o600) throw new Error('permisos del archivo != 0600');
+    if (process.platform !== 'win32' && (fs.statSync(path.join(dirTemp, 'cuentas.json')).mode & 0o777) !== 0o600) throw new Error('permisos del archivo != 0600');
   });
   await caso('ml_cuentas lista la conectada', async () => contiene(await tool('ml_cuentas').run({}), 'TIENDA_DEMO'));
   await caso('ml_ordenes', async () => contiene(await tool('ml_ordenes').run({}), 'Termo Demo 1L', '42.000'));
@@ -436,10 +436,11 @@ async function pruebas() {
   });
   await caso('ml_subir_clip valida local y sube con moderación informada', async () => {
     const fs = await import('node:fs');
-    fs.writeFileSync('/tmp/clip-prueba.txt', 'x');
-    contiene(await tool('ml_subir_clip').run({ item_id: 'MLA111', archivo: '/tmp/clip-prueba.txt' }), 'MP4');
-    fs.writeFileSync('/tmp/clip-prueba.mp4', Buffer.alloc(2048));
-    const t = await tool('ml_subir_clip').run({ item_id: 'MLA111', archivo: '/tmp/clip-prueba.mp4' });
+    const clipTxt = path.join(dirTemp, 'clip-prueba.txt'), clipMp4 = path.join(dirTemp, 'clip-prueba.mp4');
+    fs.writeFileSync(clipTxt, 'x');
+    contiene(await tool('ml_subir_clip').run({ item_id: 'MLA111', archivo: clipTxt }), 'MP4');
+    fs.writeFileSync(clipMp4, Buffer.alloc(2048));
+    const t = await tool('ml_subir_clip').run({ item_id: 'MLA111', archivo: clipMp4 });
     contiene(t, 'Clip subido', 'clip-nuevo-999', '24-48', 'ml_clips');
     contiene(await tool('ml_borrar_clip').run({ item_id: 'MLA111', clip_uuid: 'clip-rechazo-003' }), 'borrado');
   });
@@ -570,13 +571,20 @@ async function pruebas() {
   });
   await caso('trabajadores: candado — un solo corredor; el servicio 24/7 releva al conector', async () => {
     const lock = path.join(dirTemp, 'trabajadores.lock');
-    fs.writeFileSync(lock, JSON.stringify({ pid: 999999, modo: 'conector', latido: Date.now() }));
-    if (tr.tomarCandado('conector')) throw new Error('dos conectores a la vez');
-    if (!tr.tomarCandado('servicio')) throw new Error('el servicio no relevó al conector');
-    fs.writeFileSync(lock, JSON.stringify({ pid: 999999, modo: 'servicio', latido: Date.now() }));
-    if (tr.tomarCandado('conector')) throw new Error('el conector le sacó el lugar al servicio');
+    // Otro proceso vivo de verdad hace de "dueño" del candado
+    const otro = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    try {
+      fs.writeFileSync(lock, JSON.stringify({ pid: otro.pid, modo: 'conector', latido: Date.now() }));
+      if (tr.tomarCandado('conector')) throw new Error('dos conectores a la vez');
+      if (!tr.tomarCandado('servicio')) throw new Error('el servicio no relevó al conector');
+      fs.writeFileSync(lock, JSON.stringify({ pid: otro.pid, modo: 'servicio', latido: Date.now() }));
+      if (tr.tomarCandado('conector')) throw new Error('el conector le sacó el lugar al servicio');
+    } finally { otro.kill(); }
     fs.writeFileSync(lock, JSON.stringify({ pid: 999999, modo: 'servicio', latido: Date.now() - 10 * 60000 }));
     if (!tr.tomarCandado('conector')) throw new Error('no tomó un candado muerto');
+    // Latido reciente pero el proceso ya no existe (servicio matado en Windows): el candado no vale
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999, modo: 'servicio', latido: Date.now() }));
+    if (!tr.tomarCandado('conector')) throw new Error('no tomó el candado de un proceso muerto');
     tr.soltarCandado();
     if (fs.existsSync(lock)) throw new Error('no soltó el candado');
   });
@@ -613,8 +621,14 @@ async function pruebas() {
     for (let i = 0; i < 40 && !/Vera|Sin|Equipo en marcha/.test(out); i++) await esperar(100);
     h.kill('SIGTERM');
     await new Promise((r) => h.on('exit', r));
-    contiene(out, 'Equipo en marcha', 'Vera', 'Sofía', 'detenido');
-    if (fs.existsSync(lock)) throw new Error('quedó el candado tomado tras detener');
+    // En Windows no hay SIGTERM: el proceso muere sin despedirse y el candado se invalida porque su pid ya no existe
+    if (process.platform === 'win32') {
+      contiene(out, 'Equipo en marcha', 'Vera', 'Sofía');
+      if (tr.quienCorre()) throw new Error('el candado de un proceso muerto sigue vigente');
+    } else {
+      contiene(out, 'Equipo en marcha', 'Vera', 'Sofía', 'detenido');
+      if (fs.existsSync(lock)) throw new Error('quedó el candado tomado tras detener');
+    }
   });
   await caso('trabajadores por CLI: estado', async () => {
     const h = spawn(process.execPath, ['src/stdio.js', 'trabajadores', 'estado'], { env: { ...process.env } });
@@ -850,7 +864,9 @@ async function pruebas() {
   });
   await caso('Clara: calendario con lo que viene, ❓ pendientes, estimadas y refs para decidir', async () => {
     const t = await AG.run({ accion: 'calendario', dias: 120 });
-    contiene(t, 'Agenda comercial', 'esperan tu decisión', '«Hot Sale»', 'inscripción hasta el', '❓ falta que decidas', 'ref=P-HOT', 'Black Friday', 'ref=black_friday:');
+    contiene(t, 'Agenda comercial', 'esperan tu decisión', '«Hot Sale»', 'inscripción hasta el', '❓ falta que decidas', 'ref=P-HOT');
+    const prox = ag.fechasComerciales('MLA', { dias: 120 })[0];
+    if (prox) contiene(t, prox.nombre, `ref=${prox.id}:`);
     if (ag.fechasComerciales('MLA', { dias: 120 }).some((f) => f.estimada)) contiene(t, 'fecha estimada');
   });
   await caso('Clara: recuerda el cierre de inscripción mientras no decidas, y calla con un NO', async () => {
@@ -1425,7 +1441,7 @@ async function pruebas() {
     const t = await tool('ml_tablero').run({});
     contiene(t, 'Tablero del día listo', 'file://', 'tablero.html', 'funcionando', 'para atender', 'tutorial');
     const ruta = path.join(dirTemp, 'tablero.html');
-    if ((fs.statSync(ruta).mode & 0o777) !== 0o600) throw new Error('el tablero no es privado (0600)');
+    if (process.platform !== 'win32' && (fs.statSync(ruta).mode & 0o777) !== 0o600) throw new Error('el tablero no es privado (0600)');
     const html = fs.readFileSync(ruta, 'utf8');
     if (html.includes('</script><img')) throw new Error('un texto de un rival puede romper la página (XSS)');
     const m = html.match(/<script id="datos" type="application\/json">([\s\S]*?)<\/script>/);

@@ -980,10 +980,16 @@ export function leerBandeja({ todas = false, marcar = true, trabajador } = {}) {
 }
 
 // ─────────────────────── Candado: un solo corredor a la vez ───────────────────────
+function procesoVivo(pid) {
+  if (!pid || pid === process.pid) return true;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
 export function quienCorre() {
   try {
     const l = JSON.parse(fs.readFileSync(CANDADO(), 'utf8'));
-    if (Date.now() - l.latido < LATIDO_VIGENTE) return l;
+    // Si el proceso dueño ya no existe (en Windows un servicio detenido no recibe SIGTERM y no suelta el candado), el candado no vale
+    if (Date.now() - l.latido < LATIDO_VIGENTE && procesoVivo(l.pid)) return l;
   } catch {}
   return null;
 }
