@@ -60,6 +60,17 @@ let mercado = {
 };
 
 // ─────────────────────── API de MercadoLibre simulada ───────────────────────
+/** Cabecera mínima de una imagen (lo que hace falta para leer ancho y alto). */
+function cabeceraImagen(w, h, ext = 'png') {
+  if (ext === 'jpg') {
+    const sof = Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, h >> 8, h & 255, w >> 8, w & 255, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+    return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1'), sof, Buffer.from([0xff, 0xd9])]);
+  }
+  const b = Buffer.alloc(33); Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+  b.writeUInt32BE(13, 8); b.write('IHDR', 12, 'ascii'); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); b[24] = 8; b[25] = 6;
+  return b;
+}
+
 export function crearMockMeli() {
   const app = express();
   app.use(express.json());
@@ -191,6 +202,8 @@ export function crearMockMeli() {
   });
   // Fotos del "CDN" (sin auth, como mlstatic): una JPEG chiquita y algo que no es imagen
   app.get('/fotos/:n', (req, res) => req.params.n === 'no-imagen' ? res.type('text/html').send('<html>hola</html>') : res.type('image/jpeg').send(Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64')));
+  // Fotos con medidas para las reglas de la casa: solo la cabecera (PNG o JPEG) con el ancho y alto pedidos
+  app.get('/img/:w/:h.:ext', (req, res) => res.type(req.params.ext === 'jpg' ? 'image/jpeg' : 'image/png').send(cabeceraImagen(Number(req.params.w), Number(req.params.h), req.params.ext)));
   app.post('/marketplace/items/:id/clips/upload', auth, (_q, res) => res.json({ status: 'accepted', clip_uuid: 'clip-nuevo-999' }));
   app.delete('/marketplace/items/:id/clips/:uuid', auth, (_q, res) => res.json([{ status: 'DELETED', site_id: 'MLA' }]));
   app.get('/trends/MLA/:cat', auth, (_q, res) => res.json([{ keyword: 'termo acero 1 litro' }, { keyword: 'termo con cebador' }]));
@@ -411,6 +424,99 @@ async function pruebas() {
     // Olvidar un SKU
     contiene(await CER.run({ accion: 'olvidar', item_id: 'MATE-9' }), 'Olvidado');
     if (cer.costoDeSku('MATE-9') != null) throw new Error('no olvidó el SKU');
+  });
+  // ─────────── Reglas de la casa (src/reglas.js): Morfea = 777, Nuvela = TIENDA_DOS (888) ───────────
+  const reglas = await import('../src/reglas.js');
+  const conCasa = async (fn) => {
+    process.env.PF_CUENTA_MORFEA = 'tienda_demo'; process.env.PF_CUENTA_NUVELA = '888';
+    try { await fn(); } finally { delete process.env.PF_CUENTA_MORFEA; delete process.env.PF_CUENTA_NUVELA; }
+  };
+  mercado.items = { ...(mercado.items || {}),
+    MLA720: { seller_id: 777, title: 'Termo Morfea 1L', price: 10000, listing_type_id: 'gold_pro', attributes: [{ id: 'SELLER_SKU', value_name: 'REG-1' }], pictures: [{ id: 'P1', secure_url: 'https://http2.mlstatic.com/p1.jpg', max_size: '1200x1200' }, { id: 'P2', secure_url: 'https://http2.mlstatic.com/p2.jpg', max_size: '1200x1200' }] },
+    MLA820: { seller_id: 888, title: 'Termo Nuvela 1L', price: 12100, attributes: [{ id: 'SELLER_SKU', value_name: 'REG-1' }], pictures: [] } };
+  porSkuDeTienda[777] = { ...(porSkuDeTienda[777] || {}), 'REG-1': ['MLA720'] };
+  porSkuDeTienda[888] = { ...(porSkuDeTienda[888] || {}), 'REG-1': ['MLA820'] };
+  await caso('reglas de la casa: SKU canónico — saca NUV-, kits con KIT-, formato inválido no publica', async () => {
+    const r = reglas.skuCanonico(' nuv-ter-1l ');
+    if (r.sku !== 'TER-1L' || !r.avisos.length || r.error) throw new Error('no normalizó NUV-: ' + JSON.stringify(r));
+    if (reglas.skuCanonico('KIT-NUV-MATE').sku !== 'KIT-MATE') throw new Error('no sacó NUV- después de KIT-');
+    if (reglas.skuCanonico('KIT-MATE-BOMBILLA').error) throw new Error('rechazó un kit bien formado');
+    for (const malo of ['KIT_MATE', 'KIT-', 'kit mate', 'TER 1L', '-TER', 'TER--1L', 'TER#1']) if (!reglas.skuCanonico(malo).error) throw new Error('aceptó ' + malo);
+    if (!reglas.skuCanonico('MATE-9', { titulo: 'Kit mate y bombilla' }).avisos.some((a) => a.includes('KIT-'))) throw new Error('no avisó kit sin KIT-');
+    const CP = tool('ml_crear_publicacion');
+    ultimoItemCreado = null;
+    contiene(await CP.run({ titulo: 'Termo', categoria: 'MLA1', sku: 'NUV-TER-1L', sin_costo: true }), '✅ Publicación creada', 'saqué el prefijo NUV-', '**TER-1L**');
+    if (!ultimoItemCreado.attributes.some((a) => a.id === 'SELLER_SKU' && a.value_name === 'TER-1L')) throw new Error('cargó el SKU con NUV-');
+    ultimoItemCreado = null;
+    contiene(await CP.run({ titulo: 'Kit mate', categoria: 'MLA1', sku: 'KIT_MATE', sin_costo: true }), '✋ No publiqué', 'prefijo KIT-');
+    if (ultimoItemCreado) throw new Error('publicó con un SKU de kit mal formado');
+    contiene(await CP.run({ titulo: 'Combo mate y bombilla', categoria: 'MLA1', sku: 'MATE-BOMB', sin_costo: true }), '✅', 'no empieza con KIT-');
+  });
+  await caso('reglas de la casa: 3 cuotas sin interés — Premium sin campaña avisa (no se activa por API), Clásica avisa, con 3x_campaign calla', async () => {
+    if (reglas.revisarCuotas({ listing_type_id: 'gold_pro', tags: ['3x_campaign'] }).length) throw new Error('avisó con la campaña activa');
+    const CP = tool('ml_crear_publicacion');
+    mercado.items.MLA999 = { listing_type_id: 'gold_pro', tags: ['good_quality_picture'] };
+    contiene(await CP.run({ titulo: 'Termo P', categoria: 'MLA1', tipo: 'gold_pro', sin_costo: true }), 'Reglas de la casa', 'falta el tag 3x_campaign', 'ML no permite activarla por API');
+    mercado.items.MLA999 = { listing_type_id: 'gold_pro', tags: ['3x_campaign'] };
+    const ok = await CP.run({ titulo: 'Termo P', categoria: 'MLA1', tipo: 'gold_pro', sin_costo: true });
+    if (/cuotas sin interés/.test(ok)) throw new Error('avisó cuotas con la campaña activa: ' + ok);
+    delete mercado.items.MLA999;
+    contiene(await CP.run({ titulo: 'Termo C', categoria: 'MLA1', sin_costo: true }), 'es Clásica', 'tiene que ser Premium (tipo=gold_pro)');
+  });
+  await caso('reglas de la casa: precio Nuvela = Morfea × 1,21 — se calcula al copiar sin precio y avisa si no cumple', async () => {
+    if (reglas.precioNuvelaDe(10000) !== 12100 || reglas.precioNuvelaDe(9999) !== 12099) throw new Error('redondeo mal');
+    const CP = tool('ml_crear_publicacion');
+    await conCasa(async () => {
+      contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', titulo: 'Termo Nuvela 1L', descripcion: 'Texto Nuvela', sin_costo: true }), 'Precio calculado', 'Morfea $ 10.000', 'Nuvela **$ 12.100**');
+      if (ultimoItemCreado.price !== 12100) throw new Error('no calculó el precio: ' + ultimoItemCreado.price);
+      contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', precio: 12000, titulo: 'Termo Nuvela 1L', descripcion: 'Texto Nuvela', sin_costo: true }), 'no cumple la regla', 'debería ser **$ 12.100**');
+      if (ultimoItemCreado.price !== 12000) throw new Error('pisó el precio que pasó el vendedor');
+      // Misma cuenta: no hay regla de precio
+      const misma = await CP.run({ copiar_de: 'MLA720', titulo: 'Termo bis', sin_costo: true });
+      if (/Precio calculado|no cumple la regla/.test(misma) || ultimoItemCreado.price !== 10000) throw new Error('aplicó la regla dentro de la misma cuenta');
+      // Al actualizar: avisa si la otra cuenta (mismo SKU) queda fuera de regla, sin tocarla
+      const AP = tool('ml_actualizar_publicacion');
+      contiene(await AP.run({ item_id: 'MLA720', precio: 11000 }), '✅', 'MLA820', 'Nuvela', 'debería estar a **$ 13.310**', 'No lo toqué');
+      if (/Reglas de la casa/.test(await AP.run({ item_id: 'MLA720', precio: 10000 }))) throw new Error('avisó con el precio en regla');
+    });
+    // Sin el mapa de cuentas no inventa roles
+    const sin = await CP.run({ cuenta: '888', copiar_de: 'MLA720', titulo: 'x', descripcion: 'y', sin_costo: true });
+    if (/Precio calculado/.test(sin)) throw new Error('calculó sin saber qué cuenta es cuál');
+  });
+  await caso('reglas de la casa: mapa de cuentas por variable de entorno o por reglas-casa.json', async () => {
+    const archivo = path.join(dirTemp, 'reglas-casa.json');
+    fs.writeFileSync(archivo, JSON.stringify({ morfea: ['TIENDA_DEMO'], nuvela: [888] }));
+    const m = reglas.leerMapaCuentas({ MELI_CONFIG_DIR: dirTemp });
+    if (reglas.rolDeCuenta({ user_id: 777, nickname: 'TIENDA_DEMO' }, m) !== 'morfea' || reglas.rolDeCuenta({ user_id: 888 }, m) !== 'nuvela') throw new Error('archivo mal leído: ' + JSON.stringify(m));
+    const e = reglas.leerMapaCuentas({ MELI_CONFIG_DIR: dirTemp, PF_CUENTA_MORFEA: '555', PF_CUENTA_NUVELA: 'otra, tienda_demo' });
+    if (reglas.rolDeCuenta({ user_id: 777, nickname: 'TIENDA_DEMO' }, e) !== 'nuvela') throw new Error('la variable de entorno no tiene prioridad');
+    if (reglas.rolDeCuenta({ user_id: 1 }, e) !== null) throw new Error('inventó un rol');
+    fs.rmSync(archivo);
+  });
+  await caso('reglas de la casa: título y descripción propios al copiar entre cuentas', async () => {
+    const CP = tool('ml_crear_publicacion');
+    await conCasa(async () => {
+      contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', sin_costo: true }), 'Nuvela va a quedar con el mismo título y la misma descripción');
+      contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', titulo: 'Termo Nuvela 1L', sin_costo: true }), 'la misma descripción');
+      const ok = await CP.run({ cuenta: '888', copiar_de: 'MLA720', titulo: 'Termo Nuvela 1L', descripcion: 'Texto propio', sin_costo: true });
+      if (/texto propio por cuenta/.test(ok)) throw new Error('avisó con título y descripción propios');
+    });
+    // Dentro de la misma cuenta no hace falta texto propio
+    if (/texto propio por cuenta/.test(await CP.run({ copiar_de: 'MLA720', sin_costo: true }))) throw new Error('avisó copiando en la misma cuenta');
+  });
+  await caso('reglas de la casa: medidas de fotos (principal 1200×1200, infografías 1600×1200) — avisa, no bloquea', async () => {
+    const jpg = reglas.medidasDeImagen(cabeceraImagen(1600, 1200, 'jpg'));
+    if (jpg?.ancho !== 1600 || jpg?.alto !== 1200) throw new Error('JPEG mal medido: ' + JSON.stringify(jpg));
+    const local = path.join(dirTemp, 'info.png'); fs.writeFileSync(local, cabeceraImagen(1600, 1200));
+    const base = `http://localhost:${PUERTO}`;
+    const CP = tool('ml_crear_publicacion');
+    const t = await CP.run({ titulo: 'Termo fotos', categoria: 'MLA1', sin_costo: true, imagenes: [`${base}/img/1200/1200.png`, `${base}/img/1000/1200.jpg`, local, path.join(dirTemp, 'no-existe.png'), `${base}/fotos/no-imagen`] });
+    contiene(t, '✅ Publicación creada', 'infografía 2', '1000×1200', '1600×1200', 'el archivo no existe', 'infografía 5', 'ML solo toma fotos por URL');
+    if (/principal/.test(t) || /infografía 3/.test(t)) throw new Error('avisó fotos que están bien: ' + t);
+    if (ultimoItemCreado.pictures.length !== 3 || ultimoItemCreado.pictures.some((p) => !p.source.startsWith('http'))) throw new Error('mandó rutas locales a ML: ' + JSON.stringify(ultimoItemCreado.pictures));
+    // Copiando: usa el max_size de las fotos de ML, sin descargar
+    contiene(await CP.run({ copiar_de: 'MLA720', sin_costo: true }), 'infografía 2 (P2) mide 1200×1200');
+    fs.rmSync(local);
   });
   await caso('ml_publicidad en vivo: detalle del anuncio y campañas', async () => {
     const t = await tool('ml_publicidad').run({ item_id: 'MLA111', dias: 30 });

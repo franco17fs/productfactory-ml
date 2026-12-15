@@ -15,6 +15,7 @@ import { faltantes, agrupar, preguntasRespondidas, armarDescripcion, quitarBloqu
 import { estadoDB, leerMediciones, precioSinCambiosDesde, backupDB, RETENCION_DIAS, NODE_MINIMO } from './db.js';
 import { decidir, confirmarFecha, agregarFechaPropia, jefe, nombrarJefe } from './trabajadores.js';
 import { EQUIPO, IDS, etiqueta, resumenAlertas, resolverTrabajador, leerEquipo, asignarTarea, quitarTarea, tareasDe, actualizarEquipo, correrCiclo, leerBandeja, quienCorre, INTERVALO_MINIMO } from './trabajadores.js';
+import { skuCanonico, rolDeCuenta, leerMapaCuentas, reglaPrecio, precioParejoEntreCuentas, reglaTextos, reglaImagenes, revisarCuotas, leerMedidas, medidasDeTexto } from './reglas.js';
 import { leerVigilancia, agregarObjetivo, quitarObjetivo, claveDe, tomarSnapshot, compararSnapshots, guardarVigilancia, registrarHistorial, leerHistorial } from './vigilancia.js';
 
 const money = (n, moneda = '$') => n == null ? '—' : `${moneda} ${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 })}`;
@@ -53,6 +54,23 @@ async function mismoSkuEnTiendas(sku, exceptoId) {
     }
   }
   return out;
+}
+// ── Reglas de la casa (src/reglas.js) ──
+const bloqueReglas = (avisos) => (avisos.length ? `\n\n**📏 Reglas de la casa:**\n${avisos.map((a) => '- ' + a).join('\n')}` : '');
+/** Tras cambiar un precio: ¿la misma publicación (mismo SKU) en la otra cuenta sigue en regla? */
+async function avisosPrecioEntreCuentas(c, itemId, precio) {
+  const mapa = leerMapaCuentas();
+  if (!mapa.morfea.length || !mapa.nuvela.length) return [];
+  try {
+    const b = await c.get(`/items/${itemId}`);
+    const sku = skuDeItem(b);
+    let duena = b.seller_id != null ? listarCuentas().find((t) => String(t.user_id) === String(b.seller_id)) : null;
+    if (!duena) { try { duena = c.cuenta(); } catch {} }
+    const rol = rolDeCuenta(duena, mapa);
+    if (!rol || !sku) return [];
+    const otras = (await mismoSkuEnTiendas(sku, itemId)).map((x) => ({ id: x.id, precio: x.b.price, rol: rolDeCuenta(x.tienda, mapa) }));
+    return precioParejoEntreCuentas({ rol, precio, otras });
+  } catch { return []; }
 }
 /** Barrido del mejorador: todas las tiendas (o la indicada), sin fotos, de la que más le falta a la que menos. */
 async function barridoMejorador(args) {
@@ -311,7 +329,7 @@ export const TOOLS = [
   },
   {
     name: 'ml_actualizar_publicacion', title: 'Actualizar publicación', readOnly: false,
-    description: 'MODIFICA una publicación real: precio, stock o estado (pausar/activar). Usar solo con confirmación explícita del usuario.',
+    description: 'MODIFICA una publicación real: precio, stock o estado (pausar/activar). Usar solo con confirmación explícita del usuario. Si cambia el precio, avisa cuando la misma publicación (mismo SKU) en la otra cuenta de la casa queda fuera de la regla precio Nuvela = Morfea × 1,21 (no la toca).',
     schema: { ...cuentaParam, item_id: z.string(), precio: z.number().optional(), stock: z.number().optional(), estado: z.enum(['active', 'paused']).optional() },
     async run(args) {
       const c = cliente(args);
@@ -321,28 +339,30 @@ export const TOOLS = [
       if (args.estado) cambios.status = args.estado;
       if (!Object.keys(cambios).length) return 'No indicaste ningún cambio (precio, stock o estado).';
       const b = await c.put(`/items/${args.item_id}`, cambios);
-      return `✅ **${args.item_id}** actualizado: precio ${money(b.price, b.currency_id)}, stock ${b.available_quantity}, estado ${b.status}.`;
+      const avisos = args.precio != null ? await avisosPrecioEntreCuentas(c, args.item_id, args.precio) : [];
+      return `✅ **${args.item_id}** actualizado: precio ${money(b.price, b.currency_id)}, stock ${b.available_quantity}, estado ${b.status}.` + bloqueReglas(avisos);
     },
   },
 
   {
     name: 'ml_crear_publicacion', title: 'Crear publicación', readOnly: false,
-    description: 'CREA una publicación real en la tienda. Con `copiar_de` clona una publicación existente (título, categoría, atributos, fotos, descripción) y permite pisar título/precio/stock — ideal para duplicar entre tus propias cuentas. Usar solo con confirmación explícita del usuario. COSTO POR SKU: si la publicación tiene SKU (parámetro sku, o el que trae copiar_de) y ese SKU ya tiene costo en el cerebro, la nueva publicación usa ese costo sola. Si no hay costo para ese SKU, la herramienta NO publica y pide el costo: preguntárselo al vendedor y volver a llamar con costo=… (o sin_costo=true si no lo quiere cargar).',
+    description: 'CREA una publicación real en la tienda. Con `copiar_de` clona una publicación existente (título, categoría, atributos, fotos, descripción) y permite pisar título/precio/stock — ideal para duplicar entre tus propias cuentas. Usar solo con confirmación explícita del usuario. COSTO POR SKU: si la publicación tiene SKU (parámetro sku, o el que trae copiar_de) y ese SKU ya tiene costo en el cerebro, la nueva publicación usa ese costo sola. Si no hay costo para ese SKU, la herramienta NO publica y pide el costo: preguntárselo al vendedor y volver a llamar con costo=… (o sin_costo=true si no lo quiere cargar). REGLAS DE LA CASA (Morfea/Nuvela): SKU sin prefijo NUV- y kits con KIT- (un SKU mal formado no se publica); al copiar de Morfea a Nuvela sin precio, el precio se calcula como Morfea × 1,21 (y se avisa si el que se pasa no cumple); al copiar entre cuentas conviene pasar titulo y descripcion propios; se revisan las medidas de las fotos (principal 1200×1200, infografías 1600×1200) y las 3 cuotas sin interés (Premium con campaña de 3 cuotas). Las reglas avisan en la respuesta: mostrarle esos avisos al vendedor.',
     schema: { ...cuentaParam,
       copiar_de: z.string().optional().describe('item_id a clonar (ej MLA123...). Solo copiar fotos/textos si son propios'),
-      titulo: z.string().optional().describe('Título (≤60 caracteres). Obligatorio si no hay copiar_de'),
+      titulo: z.string().optional().describe('Título (≤60 caracteres). Obligatorio si no hay copiar_de. Al copiar a la otra cuenta, pasar uno propio'),
       precio: z.number().optional(), stock: z.number().optional(),
       categoria: z.string().optional().describe('ID de categoría ML (obligatorio sin copiar_de)'),
-      descripcion: z.string().optional(), condicion: z.enum(['new', 'used']).optional(),
+      descripcion: z.string().optional().describe('Descripción en texto plano. Al copiar a la otra cuenta, pasar una propia'), condicion: z.enum(['new', 'used']).optional(),
       tipo: z.string().optional().describe('listing_type_id, ej gold_special (Clásica)'),
-      imagenes: z.array(z.string()).optional().describe('URLs de fotos propias'),
-      sku: z.string().max(60).optional().describe('SKU del producto (se carga en la publicación). Las publicaciones con el mismo SKU comparten el costo'),
+      imagenes: z.array(z.string()).optional().describe('URLs de fotos propias, en orden: la primera es la principal (1200×1200), las demás infografías (1600×1200). Se revisan las medidas; las rutas locales se miden pero no se suben'),
+      sku: z.string().max(60).optional().describe('SKU del producto (se carga en la publicación). Las publicaciones con el mismo SKU comparten el costo. Formato de la casa: sin prefijo NUV- (se saca solo), combos y kits con KIT-'),
       costo: z.number().min(0).optional().describe('Costo del producto (lo que te sale a vos). Solo si el SKU no tiene costo guardado o el vendedor lo quiere cambiar'),
       sin_costo: z.boolean().optional().describe('true = publicar sin cargar costo (el vendedor no lo quiere dar ahora)') },
     async run(args) {
       const c = cliente(args);
       let base = {}, descripcionOrigen = null, o = null;
       if (args.sku != null && !normalizarSku(args.sku)) return 'Ese SKU no es válido (hasta 60 caracteres, sin caracteres de control).';
+      const avisos = []; // 📏 reglas de la casa: avisan, salvo un SKU mal formado
       if (args.copiar_de) {
         o = await c.get(`/items/${args.copiar_de}`);
         try { descripcionOrigen = (await c.get(`/items/${args.copiar_de}/description`)).plain_text; } catch {}
@@ -365,9 +385,31 @@ export const TOOLS = [
         ...(args.imagenes?.length ? { pictures: args.imagenes.map((u) => ({ source: u })) } : {}),
       };
       if (!cuerpo.title || !cuerpo.category_id) return 'Falta título o categoría: pasá titulo y categoria, o usá copiar_de con una publicación existente.';
-      if (args.sku != null) cuerpo.attributes = [...(cuerpo.attributes || []).filter((a) => a.id !== 'SELLER_SKU'), { id: 'SELLER_SKU', value_name: args.sku.replace(/\s+/g, ' ').trim() }];
+      // 📏 Regla 1: SKU canónico (sin NUV-, kits con KIT-). El que viene del original solo se avisa.
+      const skuPedido = args.sku ?? (cuerpo.attributes || []).find((a) => a.id === 'SELLER_SKU')?.value_name;
+      let skuCasa = null;
+      if (skuPedido != null) {
+        const r = skuCanonico(skuPedido, { titulo: cuerpo.title });
+        if (r.error && args.sku != null) return `✋ No publiqué: ${r.error}`;
+        if (r.error) avisos.push(`🔤 El SKU que trae la publicación original no cumple la regla de la casa: ${r.error}`);
+        avisos.push(...r.avisos);
+        skuCasa = r.sku;
+        if (skuCasa) cuerpo.attributes = [...(cuerpo.attributes || []).filter((a) => a.id !== 'SELLER_SKU'), { id: 'SELLER_SKU', value_name: skuCasa }];
+      }
+      // 📏 Reglas 3 y 4: entre Morfea y Nuvela, precio × 1,21 y textos propios
+      const mapa = leerMapaCuentas();
+      let destino = null; try { destino = c.cuenta(); } catch {}
+      const rolDestino = rolDeCuenta(destino, mapa);
+      if (o) {
+        const duena = o.seller_id != null ? listarCuentas().find((t) => String(t.user_id) === String(o.seller_id)) : null;
+        const rolOrigen = rolDeCuenta(duena || (o.seller_id != null ? { user_id: o.seller_id } : null), mapa);
+        const entreCuentas = o.seller_id != null && destino != null && String(o.seller_id) !== String(destino.user_id);
+        const p = reglaPrecio({ rolOrigen, rolDestino, precioOrigen: o.price, precio: args.precio });
+        if (p.precio != null) cuerpo.price = p.precio;
+        avisos.push(...p.avisos, ...reglaTextos({ entreCuentas, destino: rolDestino, tituloOrigen: o.title, titulo: args.titulo, descripcion: args.descripcion }));
+      }
       // 💰 Costo por SKU: el mismo producto en otra publicación ya nos dice cuánto cuesta
-      const sku = normalizarSku(args.sku) || skuDeItem(o);
+      const sku = normalizarSku(skuCasa) || normalizarSku(args.sku) || skuDeItem(o);
       const costoSku = sku ? costoDeSku(sku) : null;
       if (args.costo == null && costoSku == null && !args.sin_costo) {
         return `✋ Antes de publicar: **¿cuánto te cuesta este producto?** (lo que te sale a vos, con IVA si corresponde)\n\n${sku ? `El SKU **${sku}** todavía no tiene costo cargado. Lo guardo en el SKU y lo van a usar todas las publicaciones con ese SKU, así no te lo vuelvo a preguntar.` : 'La publicación no tiene SKU: pasame también el SKU si querés que el costo se comparta con otras publicaciones del mismo producto.'}\n\nDecime el costo y la publico (o decime "publicala sin costo").`;
@@ -376,7 +418,28 @@ export const TOOLS = [
       if (cuerpo.condition == null) cuerpo.condition = 'new';
       if (cuerpo.listing_type_id == null) cuerpo.listing_type_id = 'gold_special';
       if (cuerpo.available_quantity == null) cuerpo.available_quantity = 1;
+      // 📏 Regla 5: medidas de las fotos (principal 1200×1200, infografías 1600×1200). Nunca bloquea.
+      if (args.imagenes?.length) {
+        const fotos = await Promise.all(args.imagenes.map((u) => leerMedidas(u)));
+        avisos.push(...reglaImagenes(fotos));
+        const locales = fotos.filter((f) => f.local).map((f) => f.nombre);
+        if (locales.length) {
+          avisos.push(`📁 ML solo toma fotos por URL: no subí ${locales.length === 1 ? 'la ruta local' : 'las rutas locales'} ${locales.join(', ')}. Subila${locales.length === 1 ? '' : 's'} a un link público y agregala${locales.length === 1 ? '' : 's'} después.`);
+          const urls = args.imagenes.filter((u) => !locales.includes(String(u)));
+          if (urls.length) cuerpo.pictures = urls.map((u) => ({ source: u }));
+          else if (o) cuerpo.pictures = base.pictures; else delete cuerpo.pictures;
+        }
+      } else if (o?.pictures?.length) {
+        const fotos = o.pictures.map((p) => ({ nombre: p.id || p.secure_url || p.url, medidas: medidasDeTexto(p.max_size) }));
+        if (fotos.every((f) => f.medidas)) avisos.push(...reglaImagenes(fotos));
+      }
       const nuevo = await c.post('/items', cuerpo);
+      // 📏 Regla 2: 3 cuotas sin interés siempre (ML no deja activarlas por API: se verifica y se avisa)
+      if (nuevo.id) {
+        let creado = { listing_type_id: nuevo.listing_type_id ?? cuerpo.listing_type_id, tags: nuevo.tags };
+        if (creado.listing_type_id === 'gold_pro' && !creado.tags) { try { creado = await c.get(`/items/${nuevo.id}`); } catch { creado = null; } }
+        avisos.push(...revisarCuotas(creado));
+      }
       const texto = args.descripcion ?? descripcionOrigen;
       if (texto) { try { await c.post(`/items/${nuevo.id}/description`, { plain_text: texto }); } catch {} }
       let lineaCosto = '';
@@ -390,7 +453,7 @@ export const TOOLS = [
           lineaCosto = `💰 Costo ${money(costoSku)} tomado del SKU **${sku}**${de && de !== sku ? ` (el mismo producto que ${de})` : ''}: ya cuenta para la rentabilidad y los números.`;
         } else lineaCosto = '⚠️ Publicada sin costo cargado: los números de este producto van a salir parciales hasta que me lo digas.';
       }
-      return `✅ Publicación creada: **${nuevo.id}** — ${nuevo.title ?? cuerpo.title} a ${money(nuevo.price ?? cuerpo.price, cuerpo.currency_id)}\n${nuevo.permalink ?? ''}\nQueda en estado ${nuevo.status ?? 'active'}: revisala en tu panel de MercadoLibre.${lineaCosto ? '\n' + lineaCosto : ''}`;
+      return `✅ Publicación creada: **${nuevo.id}** — ${nuevo.title ?? cuerpo.title} a ${money(nuevo.price ?? cuerpo.price, cuerpo.currency_id)}\n${nuevo.permalink ?? ''}\nQueda en estado ${nuevo.status ?? 'active'}: revisala en tu panel de MercadoLibre.${lineaCosto ? '\n' + lineaCosto : ''}` + bloqueReglas(avisos);
     },
   },
   // ───────────────────────────── Preguntas ─────────────────────────────

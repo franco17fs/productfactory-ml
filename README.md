@@ -39,6 +39,31 @@ node src/stdio.js instalar --local --nombre productfactory-ml --redirect https:/
 - `--redirect URL`: la redirect URI de tu app, que tiene que coincidir exacta con la del DevCenter. Para este fork es `https://franco17fs.github.io/productfactory-ml/conectar.html` (GitHub Pages de este repo, carpeta `docs/`). La página solo muestra el código y no lo envía a ningún lado; además, con PKCE el código no sirve sin el verificador, que queda en tu computadora.
 - Después reiniciá Claude Desktop y conectá **cada cuenta (Morfea y Nuvela)** con `ml_conectar`, de a una, cerrando la sesión de ML entre una y otra.
 
+### Reglas de la casa
+
+`ml_crear_publicacion` (y, para el precio, `ml_actualizar_publicacion`) aplica las reglas de Morfea y Nuvela. Están en `src/reglas.js`, como funciones puras con pruebas en la suite E2E. Salvo un SKU mal formado, ninguna regla frena la publicación: las demás publican igual y avisan en el bloque **📏 Reglas de la casa** de la respuesta.
+
+| Regla | Qué hace |
+|---|---|
+| **SKU canónico** | Pasa el SKU a mayúsculas y saca el prefijo `NUV-` solo, avisando que lo sacó. Los combos y kits llevan `KIT-` (ej. `KIT-MATE-BOMBILLA`). Un formato inválido (espacios, `KIT_…`, separadores al principio o al final, caracteres raros) **no se publica** y la respuesta explica por qué. Si el título dice kit o combo y el SKU no empieza con `KIT-`, avisa. |
+| **3 cuotas sin interés siempre** | Las dos cuentas publican en Premium (`gold_pro`) con la campaña de 3 cuotas, que en ML aparece como el tag `3x_campaign` de la publicación. ML deja **leer** ese tag por API, pero no documenta cómo activarlo al crear la publicación, así que el conector no inventa ningún pedido: después de publicar se fija si el tag está. Si es Premium y no lo tiene, avisa que hay que activarlo a mano en el panel. Si es Clásica, avisa que para tener cuotas tiene que ser Premium. |
+| **Precio Nuvela = Morfea × 1,21** | Si copiás de Morfea a Nuvela con `copiar_de` sin pasar `precio`, el precio se calcula solo y se redondea a entero (de Nuvela a Morfea se divide por 1,21). Si pasás un precio que no cumple la regla, publica con tu precio y avisa cuál correspondía. Si cambiás el precio con `ml_actualizar_publicacion`, avisa cuando la publicación con el mismo SKU en la otra cuenta queda fuera de la regla, y no la toca. |
+| **Texto propio por cuenta** | Al copiar entre cuentas podés pasar `titulo` y `descripcion` distintos. Si no los pasás, o si el título es igual al original, avisa que la otra cuenta va a quedar con el mismo texto. |
+| **Imágenes** | La principal (la primera) va de 1200×1200 y las infografías (el resto) de 1600×1200. Las medidas se leen de URLs y de rutas locales (PNG, JPEG, GIF o WebP, solo la cabecera) y avisa cuando no coinciden o no se pueden leer. Al copiar usa el `max_size` que informa ML, sin descargar nada. ML solo toma fotos por URL, así que las rutas locales se miden pero **no** se mandan a ML, y la respuesta lo avisa. |
+
+**Qué cuenta es Morfea y cuál Nuvela.** Se configura con un mapa por apodo o por user_id. Mientras no lo configures, las reglas de precio entre cuentas no se aplican, porque el conector no adivina qué cuenta es cuál. Las de SKU, cuotas, imágenes y textos funcionan igual. Hay dos formas:
+
+- Variables de entorno, en el bloque `env` del conector en Claude Desktop. Aceptan varios valores separados por coma y no distinguen mayúsculas:
+  ```json
+  "PF_CUENTA_MORFEA": "MORFEA_APODO",
+  "PF_CUENTA_NUVELA": "123456789"
+  ```
+- Un archivo `reglas-casa.json` en la carpeta de configuración del conector (`~/.meli-sellers-mcp/`, o la de `MELI_CONFIG_DIR`):
+  ```json
+  { "morfea": ["MORFEA_APODO"], "nuvela": [123456789] }
+  ```
+  Si están las dos cosas, mandan las variables de entorno. El apodo y el user_id de cada cuenta los muestra `ml_cuentas`.
+
 ## Por qué este y no otro
 
 | | Este conector | Alternativas típicas |
