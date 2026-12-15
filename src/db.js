@@ -67,6 +67,27 @@ CREATE INDEX IF NOT EXISTS auditorias_item ON auditorias(item_id, t);
 CREATE INDEX IF NOT EXISTS auditorias_t ON auditorias(t);
 
 CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT);
+
+-- Inventario propio (src/inventario.js): unidades con stock, kits armados con ellas,
+-- vínculo opcional con ML por SKU, libro de movimientos y registro de escrituras en ML.
+CREATE TABLE IF NOT EXISTS inv_unidades (
+  sku TEXT PRIMARY KEY, nombre TEXT, stock INTEGER NOT NULL DEFAULT 0,
+  activa INTEGER NOT NULL DEFAULT 0, desde INTEGER, actualizado INTEGER
+);
+CREATE TABLE IF NOT EXISTS inv_kits (
+  kit TEXT NOT NULL, componente TEXT NOT NULL, cantidad INTEGER NOT NULL CHECK (cantidad > 0),
+  PRIMARY KEY (kit, componente)
+);
+CREATE TABLE IF NOT EXISTS inv_vinculos (sku TEXT PRIMARY KEY, t INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS inv_movimientos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, sku TEXT NOT NULL, delta INTEGER NOT NULL,
+  stock INTEGER, tipo TEXT NOT NULL, ref TEXT UNIQUE, detalle TEXT
+);
+CREATE INDEX IF NOT EXISTS inv_mov_sku ON inv_movimientos(sku, t);
+CREATE TABLE IF NOT EXISTS inv_escrituras (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, cuenta TEXT, item_id TEXT, sku TEXT,
+  antes INTEGER, despues INTEGER, leido INTEGER, estado TEXT NOT NULL, error TEXT, respaldo TEXT
+);
 `;
 
 /** Devuelve la conexión (o null si este Node no trae SQLite). Una por proceso y por carpeta. */
@@ -91,7 +112,7 @@ export function motivoSinDB() { return motivo; }
 export function cerrarDB() { if (conexion) { try { conexion.close(); } catch {} } conexion = null; rutaAbierta = null; }
 
 // Transacción simple (node:sqlite no trae helper): todo o nada
-function enTransaccion(c, fn) {
+export function enTransaccion(c, fn) {
   c.exec('BEGIN IMMEDIATE');
   try { const r = fn(); c.exec('COMMIT'); return r; } catch (e) { try { c.exec('ROLLBACK'); } catch {} throw e; }
 }
