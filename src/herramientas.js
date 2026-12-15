@@ -15,6 +15,7 @@ import { faltantes, agrupar, preguntasRespondidas, armarDescripcion, quitarBloqu
 import { estadoDB, leerMediciones, precioSinCambiosDesde, backupDB, RETENCION_DIAS, NODE_MINIMO } from './db.js';
 import { decidir, confirmarFecha, agregarFechaPropia, jefe, nombrarJefe } from './trabajadores.js';
 import { EQUIPO, IDS, etiqueta, resumenAlertas, resolverTrabajador, leerEquipo, asignarTarea, quitarTarea, tareasDe, actualizarEquipo, correrCiclo, leerBandeja, quienCorre, INTERVALO_MINIMO } from './trabajadores.js';
+import { contar as contarInv, ajustar as ajustarInv, apagar as apagarInv, definirKit, vincular as vincularInv, resumen as resumenInv, movimientos as movimientosInv, escrituras as escriturasInv, sincronizarVentas, planStock, escribirStock, InventarioError } from './inventario.js';
 import { leerVigilancia, agregarObjetivo, quitarObjetivo, claveDe, tomarSnapshot, compararSnapshots, guardarVigilancia, registrarHistorial, leerHistorial } from './vigilancia.js';
 
 const money = (n, moneda = '$') => n == null ? '—' : `${moneda} ${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 })}`;
@@ -93,6 +94,84 @@ async function barridoMejorador(args) {
   return [`# 🛠️ Mejorador — barrido de ${tiendas.length} tienda(s)`, '', ...bloques,
     ...(repetidos.length ? ['', '## 🔁 El mismo producto en varias tiendas (por SKU)', ...repetidos.map(([sku, g]) => `- **${sku}**: ${g.map((x) => `${x.id} (${nombreTienda(x.tienda)})`).join(' · ')} → mejorá una y aplicala a todas con \`ml_aplicar_mejora item_id=${g[0].id} mismo_sku=true\``)] : []),
     '', 'El video acá cuenta solo el video clásico; los clips y las **medidas en las fotos** se revisan de a una: `ml_mejorar_publicacion item_id=…` (empezá por las de más ❌).'].join('\n');
+}
+
+// ── Inventario propio: textos de ml_inventario y ml_inventario_escribir ──
+function textoVentas(s) {
+  if (s.nada) return `🔄 Ventas: ${s.nada}`;
+  const l = [`🔄 Ventas sincronizadas: ${s.ordenes} orden(es) leída(s) en ${s.cuentas.length} cuenta(s) · ${s.descontadas} descuento(s) nuevo(s) · ${s.devueltas} devolución(es) por cancelación`];
+  if (s.sinSku) l.push(`- ${s.sinSku} renglón(es) de orden sin SKU: no mueven stock (cargale el SKU a esas publicaciones).`);
+  for (const c of s.cuentas) if (c.aviso) l.push(`- ${c.nickname || c.cuenta}: ${c.aviso}`);
+  for (const e of s.errores) l.push(`- ⚠️ ${e}`);
+  return l.join('\n');
+}
+function textoPlan(p) {
+  const fila = (x) => `| ${x.sku} | ${x.nickname} | ${x.item_id} ${String(x.titulo || '').slice(0, 35)} | ${x.estado} | ${x.antes ?? '—'} | ${x.despues} |`;
+  const l = ['## 👀 Vista previa del stock en MercadoLibre (no escribe nada)'];
+  if (p.cambios.length) l.push('', `### A escribir (${p.cambios.length})`, '| SKU | Cuenta | Publicación | Estado | Stock en ML | Stock a escribir |', '| --- | --- | --- | --- | --- | --- |', ...p.cambios.map(fila));
+  else l.push('', 'Nada que escribir: las publicaciones vinculadas ya tienen el stock del inventario.');
+  if (p.cambios.some((x) => x.despues === 0)) l.push('', '_Con stock 0, MercadoLibre pausa la publicación hasta que vuelva a haber._');
+  if (p.iguales.length) l.push('', `✅ Ya están bien (${p.iguales.length}): ${p.iguales.map((x) => `${x.item_id} (${x.nickname})`).join(', ')}`);
+  if (p.afuera.length) l.push('', `### Quedan afuera (${p.afuera.length})`, ...p.afuera.map((x) => `- **${x.item_id}** (${x.nickname}) · ${x.sku}: ${x.motivo}`));
+  if (p.apagados.length) l.push('', ...p.apagados.map((x) => `- ⏸️ ${x.sku}: ${x.motivo}`));
+  if (p.sinPublicaciones.length) l.push('', `- Sin publicaciones con ese SKU en las cuentas conectadas: ${p.sinPublicaciones.join(', ')}`);
+  for (const e of p.errores) l.push(`- ⚠️ ${e}`);
+  if (p.cambios.length) l.push('', `🔑 Huella de esta vista previa: **${p.huella}** (si algo cambia antes de escribir, la huella cambia y no se escribe).`);
+  return l.join('\n');
+}
+async function inventarioTexto(args) {
+  const accion = args.accion || 'ver';
+  const ent = (n) => (n == null ? '—' : Number(n).toLocaleString('es-AR'));
+  if (accion === 'contar') {
+    if (args.cantidad == null) return 'Decime cuántas unidades contaste (cantidad).';
+    const r = contarInv(args.sku, args.cantidad, { nombre: args.nombre });
+    return r.activada
+      ? `✅ **${r.sku}** activado con ${ent(r.stock)} unidad(es). Desde ahora las ventas pagadas lo descuentan y las canceladas lo devuelven.`
+      : `✅ **${r.sku}** recontado: ${ent(r.antes)} → ${ent(r.stock)} unidad(es).`;
+  }
+  if (accion === 'ajustar') {
+    if (args.cantidad == null) return 'Decime cuánto entra (+) o sale (−) en cantidad.';
+    const r = ajustarInv(args.sku, args.cantidad, args.motivo);
+    return `✅ **${r.sku}** ${args.cantidad > 0 ? '+' : ''}${args.cantidad}${args.motivo ? ` (${args.motivo})` : ''}: queda en ${ent(r.stock)}.`;
+  }
+  if (accion === 'apagar') return apagarInv(args.sku) ? `⏸️ **${normalizarSku(args.sku)}** apagado: las ventas ya no lo descuentan y sus kits quedan sin disponible. Para volver a prenderlo, contalo de nuevo.` : `${normalizarSku(args.sku) || 'Ese SKU'} no estaba activo.`;
+  if (accion === 'kit') {
+    const r = definirKit(args.sku, args.componentes || []);
+    if (!r.componentes.length) return `🗑️ Kit **${r.sku}** borrado.`;
+    return [`✅ Kit **${r.sku}**: ${r.componentes.map((x) => `${x.cantidad} × ${x.sku}`).join(' + ')}`,
+      r.disponible != null ? `Se pueden armar **${ent(r.disponible)}**.` : `Todavía sin disponible: falta el conteo de ${r.faltan.join(', ')}.`].join('\n');
+  }
+  if (accion === 'vincular') { vincularInv(args.sku, true); return `🔗 **${normalizarSku(args.sku)}** vinculado con MercadoLibre. Mirá qué se escribiría con accion=vista_previa; nada se escribe sin ml_inventario_escribir y tu confirmación.`; }
+  if (accion === 'desvincular') return vincularInv(args.sku, false) ? `⛓️‍💥 **${normalizarSku(args.sku)}** desvinculado: su stock ya no se escribe en ML.` : 'Ese SKU no estaba vinculado.';
+  if (accion === 'sincronizar_ventas') return textoVentas(await sincronizarVentas());
+  if (accion === 'vista_previa') {
+    const s = await sincronizarVentas();
+    const p = await planStock({ sku: args.sku });
+    return [textoVentas(s), '', textoPlan(p), ...(p.cambios.length ? ['', `Para escribirlo (solo con tu OK): ml_inventario_escribir${args.sku ? ` sku=${normalizarSku(args.sku)}` : ''} confirmar=true palabra="STOCK" huella=${p.huella}`] : [])].join('\n');
+  }
+  if (accion === 'movimientos') {
+    if (!args.sku) return 'Decime de qué SKU (sku).';
+    const ms = movimientosInv(args.sku, 30);
+    if (!ms.length) return `Sin movimientos para ${normalizarSku(args.sku)}.`;
+    return [`## 📒 Movimientos de ${normalizarSku(args.sku)} (últimos ${ms.length})`, '| Fecha | Tipo | Cambio | Queda | Detalle |', '| --- | --- | --- | --- | --- |',
+      ...ms.map((m) => `| ${new Date(m.t).toLocaleString('es-AR')} | ${m.tipo} | ${m.delta > 0 ? '+' : ''}${m.delta} | ${ent(m.stock)} | ${m.detalle?.orden ? `orden ${m.detalle.orden} (${m.detalle.sku_vendido} ×${m.detalle.cantidad})` : m.detalle?.motivo || ''} |`)].join('\n');
+  }
+  if (accion === 'escrituras') {
+    const es = escriturasInv(20);
+    if (!es.length) return 'Todavía no se escribió stock en MercadoLibre desde el inventario.';
+    return ['## ✍️ Últimas escrituras de stock en ML', ...es.map((x) => `- ${new Date(x.t).toLocaleString('es-AR')} · **${x.item_id}** · ${x.sku} · ${x.antes} → ${x.despues} · ${x.estado}${x.error ? ` (${x.error})` : ''}`)].join('\n');
+  }
+  // ver
+  const { unidades, kits } = resumenInv();
+  if (!unidades.length && !kits.length) return 'El inventario está vacío y apagado. Empezá contando una unidad: ml_inventario accion=contar sku=… cantidad=…';
+  const l = ['# 📦 Inventario propio'];
+  if (unidades.length) l.push('', '## Unidades', '| SKU | Nombre | Stock | Estado | ML |', '| --- | --- | --- | --- | --- |',
+    ...unidades.map((u) => `| ${u.sku} | ${u.nombre || ''} | ${u.activa ? ent(u.stock) + (u.stock < 0 ? ' ⚠️' : '') : '—'} | ${u.activa ? `activa desde ${new Date(u.desde).toLocaleDateString('es-AR')}` : 'apagada'} | ${u.vinculado ? '🔗' : ''} |`));
+  if (kits.length) l.push('', '## Kits', '| Kit | Componentes | Se pueden armar | ML |', '| --- | --- | --- | --- |',
+    ...kits.map((k) => `| ${k.sku} | ${k.componentes.map((x) => `${x.cantidad} × ${x.sku}`).join(' + ')} | ${k.disponible != null ? ent(k.disponible) : `— (falta contar ${k.faltan.join(', ')})`} | ${k.vinculado ? '🔗' : ''} |`));
+  if (unidades.some((u) => u.activa && u.stock < 0)) l.push('', '⚠️ Hay stock negativo: se vendió más de lo contado. Recontá esa unidad (accion=contar).');
+  l.push('', 'Las ventas se descuentan con accion=sincronizar_ventas (o solas en la vista previa). 🔗 = vinculado con ML.');
+  return l.join('\n');
 }
 
 export const TOOLS = [
@@ -1729,6 +1808,47 @@ export const TOOLS = [
       const r = await c.get(`/trends/${sitio}${args.categoria ? '/' + args.categoria : ''}`);
       const ts = (Array.isArray(r) ? r : []).slice(0, 20);
       return `## Tendencias en ${sitio}${args.categoria ? ' · ' + args.categoria : ''}\n` + ts.map((t, i) => `${i + 1}. ${t.keyword}`).join('\n');
+    },
+  },  // ───────────────────────────── Inventario propio (componentes y kits) ─────────────────────────────
+  {
+    name: 'ml_inventario', title: 'Inventario propio (componentes y kits)', readOnly: true,
+    description: 'Stock propio por SKU, guardado en la base local, para las dos cuentas a la vez. La unidad es un producto suelto o un componente; un kit (SKU KIT-…) se define por sus componentes y su disponible es cuántos se pueden armar. Todo arranca apagado: una unidad se activa con un conteo (accion=contar) y desde ahí las ventas pagadas de todas las cuentas conectadas la descuentan y las canceladas devuelven (accion=sincronizar_ventas; cada orden se descuenta una sola vez). Acciones: ver (default), contar (sku, cantidad, nombre), ajustar (sku, cantidad +/-, motivo), apagar (sku), kit (sku KIT-…, componentes [{sku, cantidad}]; vacío lo borra), vincular / desvincular (sku: el vínculo con ML es opcional por SKU), sincronizar_ventas, vista_previa (stock que se escribiría en cada publicación de ese SKU en las dos cuentas, con la huella para escribir), movimientos (sku), escrituras. Este tool NO escribe en MercadoLibre: para eso está ml_inventario_escribir.',
+    schema: {
+      accion: z.enum(['ver', 'contar', 'ajustar', 'apagar', 'kit', 'vincular', 'desvincular', 'sincronizar_ventas', 'vista_previa', 'movimientos', 'escrituras']).optional(),
+      sku: z.string().optional().describe('SKU de la unidad o del kit (KIT-…)'),
+      cantidad: z.number().int().optional().describe('contar: el stock contado (≥0). ajustar: lo que entra (+) o sale (−)'),
+      nombre: z.string().optional().describe('Nombre de la unidad (opcional, al contar)'),
+      motivo: z.string().optional().describe('Motivo del ajuste (compra, rotura, regalo…)'),
+      componentes: z.array(z.object({ sku: z.string(), cantidad: z.number().int().min(1) })).optional().describe('Componentes del kit con su cantidad por kit'),
+    },
+    async run(args) {
+      try { return await inventarioTexto(args); }
+      catch (e) { if (e instanceof InventarioError) return '⚠️ ' + e.message; throw e; }
+    },
+  },
+  {
+    name: 'ml_inventario_escribir', title: 'Inventario: escribir el stock en MercadoLibre', readOnly: false,
+    description: 'ESCRIBE en MercadoLibre el stock calculado por el inventario propio en cada publicación de las dos cuentas con ese SKU (o de todos los SKU vinculados). Antes sincroniza las ventas y rearma la vista previa: solo escribe si la huella coincide con la que mostró ml_inventario accion=vista_previa, con confirmar=true y palabra="STOCK" (pedíselas al vendedor después de mostrarle la vista previa). Guarda un respaldo local del stock anterior, escribe y vuelve a leer cada publicación para verificar. Las publicaciones con variantes no se tocan.',
+    schema: {
+      sku: z.string().optional().describe('Un SKU; sin sku, todos los vinculados'),
+      confirmar: z.boolean().optional().describe('true para escribir (solo con OK explícito del vendedor)'),
+      palabra: z.string().optional().describe('La palabra STOCK, escrita por el vendedor'),
+      huella: z.string().optional().describe('La huella que mostró la vista previa'),
+    },
+    async run(args) {
+      try {
+        const sync = await sincronizarVentas();
+        if (args.confirmar !== true || String(args.palabra || '').trim().toUpperCase() !== 'STOCK' || !args.huella) {
+          const plan = await planStock({ sku: args.sku });
+          return [textoVentas(sync), '', textoPlan(plan), '', `No escribí nada. Para escribir: ml_inventario_escribir${args.sku ? ` sku=${normalizarSku(args.sku)}` : ''} confirmar=true palabra="STOCK" huella=${plan.huella}`].join('\n');
+        }
+        const r = await escribirStock({ sku: args.sku, confirmar: true, palabra: args.palabra, huella: args.huella });
+        if (!r.resultados.length) return [textoVentas(sync), '', '✅ Nada que escribir: todas las publicaciones vinculadas ya tienen el stock correcto.'].join('\n');
+        const ok = r.resultados.filter((x) => x.estado === 'verificada').length;
+        return [textoVentas(sync), '', `## ✍️ Stock escrito en MercadoLibre: ${ok} de ${r.resultados.length} verificada(s)`,
+          ...r.resultados.map((x) => `- ${x.estado === 'verificada' ? '✅' : x.estado === 'sin_verificar' ? '🟡' : '❌'} **${x.item_id}** (${x.nickname}) · ${x.sku} · ${x.antes} → ${x.despues}${x.leido != null ? ` · releída: ${x.leido}` : ''}${x.error ? ` · ${x.error}` : ''}`),
+          '', `💾 Respaldo del stock anterior: \`${r.respaldo}\``].join('\n');
+      } catch (e) { if (e instanceof InventarioError) return '⚠️ ' + e.message; throw e; }
     },
   },
 ];

@@ -39,6 +39,19 @@ node src/stdio.js instalar --local --nombre productfactory-ml --redirect https:/
 - `--redirect URL`: la redirect URI de tu app, que tiene que coincidir exacta con la del DevCenter. Para este fork es `https://franco17fs.github.io/productfactory-ml/conectar.html` (GitHub Pages de este repo, carpeta `docs/`). La página solo muestra el código y no lo envía a ningún lado; además, con PKCE el código no sirve sin el verificador, que queda en tu computadora.
 - Después reiniciá Claude Desktop y conectá **cada cuenta (Morfea y Nuvela)** con `ml_conectar`, de a una, cerrando la sesión de ML entre una y otra.
 
+## Inventario
+
+Stock propio por SKU para las dos cuentas (Morfea y Nuvela) a la vez, en la base local (`equipo.db`). Lo manejan dos herramientas: `ml_inventario` (solo toca la base local) y `ml_inventario_escribir` (la única que escribe en MercadoLibre).
+
+- **Unidades y kits.** La unidad es un producto suelto o un componente. Un kit (SKU `KIT-…`) se define por sus componentes y cantidades, y su disponible es cuántos se pueden armar con el stock de los componentes: `ml_inventario accion=kit sku=KIT-MATE componentes=[{sku: MATE-CAL, cantidad: 1}, {sku: BOMB-AC, cantidad: 2}]`. Un kit no se cuenta ni contiene otros kits.
+- **Todo arranca apagado.** Una unidad se activa con un conteo (`accion=contar sku=… cantidad=…`). Desde ese momento las ventas pagadas de las dos cuentas la descuentan y las canceladas devuelven lo descontado. Las ventas de antes del conteo no cuentan. Mientras falte contar algún componente, el kit no tiene disponible: nunca se adivina stock. Hay también `ajustar` (ingresos y egresos con motivo), `apagar`, `movimientos` y `ver`.
+- **Ventas.** `accion=sincronizar_ventas` lee las órdenes de todas las cuentas conectadas desde la activación y, después de la primera pasada, las actualizadas en los últimos días. Cada orden se descuenta una sola vez: el libro de movimientos tiene una referencia única por cuenta, orden, SKU vendido y unidad, así que repetir la sincronización, recibir la misma orden dos veces o correrla desde dos lugares no descuenta de nuevo. Una cancelación devuelve solo lo que esa venta había descontado. Si la orden no trae el SKU, se toma de la publicación; los renglones sin SKU no mueven stock y se informan. Por ahora no hay trabajador 24/7: la sincronización se corre a mano, y la vista previa y la escritura la corren solas antes de calcular.
+- **Vínculo con ML, opcional por SKU.** `accion=vincular sku=…` marca qué SKU (unidad o kit) se escribe en ML. `accion=vista_previa` muestra, para cada publicación de las dos cuentas con ese SKU, el stock en ML y el que se escribiría, más una **huella** de esa vista previa. No escribe nada.
+- **Escritura confirmada.** `ml_inventario_escribir confirmar=true palabra="STOCK" huella=…` vuelve a sincronizar y a armar el plan. Si la huella no coincide (hubo una venta, alguien cambió el stock en ML, etc.), no escribe y pide mirar la vista previa de nuevo. Si coincide, guarda un respaldo local del stock anterior (`respaldos/stock-….json`), escribe `available_quantity` en cada publicación, la relee para verificar y deja todo anotado (`accion=escrituras`).
+- **Afuera por ahora:** las publicaciones con variantes (se informan y no se escriben) y las que no están activas ni pausadas.
+
+Tablas nuevas en `equipo.db`: `inv_unidades`, `inv_kits`, `inv_vinculos`, `inv_movimientos` e `inv_escrituras`. El código está en `src/inventario.js`.
+
 ## Por qué este y no otro
 
 | | Este conector | Alternativas típicas |
@@ -298,7 +311,7 @@ La skill imagenes-ml genera el **set fijo de 4** — beneficio (foto 2), caracte
 
 Las [plantillas](plantillas/) son SVG paramétricos y el generador es un comando: `python3 plantillas/generar.py --plantilla medidas --datos datos.json --foto tu-foto.png --salida foto-5-medidas.png`. El método completo (orden de publicación foto 2→10, solo datos confirmados, revisión pieza por pieza) está grabado en la skill.
 
-## Herramientas (43)
+## Herramientas (45)
 
 | Herramienta | Qué hace |
 | --- | --- |
@@ -337,9 +350,11 @@ Las [plantillas](plantillas/) son SVG paramétricos y el generador es un comando
 | ml_historial_competencia | La base de datos de competencia: evolución de precios, ventas y líderes de cada objetivo vigilado — se alimenta sola con cada control |
 | ml_clips | Los Clips (videos verticales) de tus publicaciones y cuáles sirven: mapa de la tienda + estado de moderación por clip (publicado/en revisión/rechazado con el motivo y cómo corregirlo) |
 | ml_subir_clip ✏️ / ml_borrar_clip ✏️ | Subir un clip por API (valida formato, duración y peso antes) y borrar los rechazados para resubir corregidos |
+| ml_inventario 📦 | **Inventario propio** por componentes y kits para las dos cuentas: conteos, ajustes, ventas que descuentan y cancelaciones que devuelven, vínculo con ML por SKU y vista previa del stock a escribir (ver [Inventario](#inventario)) |
+| ml_inventario_escribir ✏️ | Escribe en ML el stock del inventario, solo con `confirmar=true`, la palabra `STOCK` y la huella de la vista previa; respalda antes y verifica releyendo |
 | ml_version | Versión instalada, chequeo de actualizaciones y cómo actualizar |
 
-✏️ = escribe en tu tienda real. Claude siempre pide confirmación antes, y con `ML_SOLO_LECTURA=1` esas 9 herramientas directamente no existen.
+✏️ = escribe en tu tienda real. Claude siempre pide confirmación antes, y con `ML_SOLO_LECTURA=1` esas 10 herramientas directamente no existen.
 
 ## Varias tiendas
 

@@ -26,6 +26,7 @@ let demoraRate = 0.02;
 const itemsPorEstado = { active: ['MLA111', 'MLA222'], under_review: [], paused: [], inactive: [] };
 let activos888 = null; const porSkuDeTienda = {}; // multicuenta: publicaciones de la segunda tienda y búsqueda por SKU
 let portadaPobre = [];
+let ordenesInv = { 777: [], 888: [] }; const putsStock = []; // inventario propio: órdenes por cuenta y escrituras de stock
 let ptwMLA111 = { status: 'competing', current_price: 42000, price_to_win: 39900, boosts: [{ id: 'fulfillment' }] };
 let preguntasPend = [{ id: 555, item_id: 'MLA111', text: '¿Tenés stock?', date_created: new Date(Date.now() - 10 * 60000).toISOString() }];
 let mensajesPend = [];
@@ -116,7 +117,7 @@ export function crearMockMeli() {
       { id: 103, date_created: new Date(Date.now() - 86400000).toISOString(), total_amount: 20000, currency_id: 'ARS', status: 'paid', order_items: [{ item: { id: 'MLA111', title: 'Termo Demo 1L' }, quantity: 1, unit_price: 20000, sale_fee: 2800 }] },
       { id: 100, date_created: new Date(Date.now() - 10 * 86400000).toISOString(), total_amount: 20000, currency_id: 'ARS', status: 'paid', order_items: [{ item: { id: 'MLA333', title: 'Termo viejo' }, quantity: 1, unit_price: 20000, sale_fee: 2800 }] },
     ];
-    const resultados = todas.filter((o) => o.date_created >= desde && o.date_created <= hasta);
+    const resultados = [...todas, ...(ordenesInv[req.usuario] || [])].filter((o) => o.date_created >= desde && o.date_created <= hasta);
     return res.json({ paging: { total: resultados.length }, results: resultados });
   });
   app.get('/orders/:id/shipments', auth, (req, res) => envios[req.params.id] ? res.json(envios[req.params.id]) : res.status(404).json({ message: 'shipment not found' }));
@@ -142,6 +143,14 @@ export function crearMockMeli() {
     res.json({ id: 'MLA999', title: req.body.title, price: req.body.price, permalink: 'https://articulo.mercadolibre.com.ar/MLA999', status: 'active' });
   });
   app.post('/items/:id/description', auth, (req, res) => res.json({ ok: true }));
+  app.put('/items/:id', auth, (req, res, next) => {
+    // Publicaciones del inventario: el stock escrito queda guardado (para verificar releyendo) y solo la dueña puede escribir
+    const g = mercado.items?.[req.params.id];
+    if (!g?.inventario) return next();
+    if (g.seller_id !== req.usuario) return res.status(403).json({ message: 'forbidden: no es tu publicación' });
+    if (req.body.available_quantity != null) { g.available_quantity = req.body.available_quantity; putsStock.push({ id: req.params.id, cuenta: req.usuario, cantidad: req.body.available_quantity }); }
+    res.json({ id: req.params.id, available_quantity: g.available_quantity, status: g.status });
+  });
   app.put('/items/:id', auth, (req, res) => res.json({ id: req.params.id, price: req.body.price ?? 42000, currency_id: 'ARS', available_quantity: req.body.available_quantity ?? 10, status: req.body.status ?? 'active' }));
   app.get('/items/:id/visits/time_window', auth, (req, res) => { const d = mercado.visitasDia?.[req.params.id]; return res.json(d ? { total_visits: d.reduce((s, x) => s + x.total, 0), results: d } : { total_visits: 340 }); });
   app.get('/visits/items', auth, (req, res) => res.json(Object.fromEntries(String(req.query.ids).split(',').filter((id) => mercado.visitasTotal?.[id] != null).map((id) => [id, mercado.visitasTotal[id]]))));
@@ -306,7 +315,8 @@ async function pruebas() {
     const { crearServidor } = await import('../src/servidor.js');
     crearServidor({ allowWrite: false }); // si registrara mal, tiraría; el conteo real se valida por stdio abajo
     const escrituras = TOOLS.filter((t) => !t.readOnly).map((t) => t.name);
-    if (escrituras.length !== 9) throw new Error('esperaba 9 herramientas de escritura, hay ' + escrituras.length);
+    if (escrituras.length !== 10) throw new Error('esperaba 10 herramientas de escritura, hay ' + escrituras.length);
+    if (!escrituras.includes('ml_inventario_escribir') || escrituras.includes('ml_inventario')) throw new Error('solo ml_inventario_escribir escribe en ML');
     if (!escrituras.includes('ml_faq_descripcion')) throw new Error('ml_faq_descripcion tiene que ser de escritura');
   });
   await caso('ml_vigilar agrega competidores y tendencias con primer registro', async () => {
@@ -1432,6 +1442,89 @@ async function pruebas() {
     await new Promise((r) => h.on('exit', r));
     contiene(out, '🗄️ Base de datos', 'equipo.db');
     if (/ExperimentalWarning/.test(err)) throw new Error('imprimió ExperimentalWarning');
+  });
+
+  // ───────────── Inventario propio: componentes, kits, ventas de las dos cuentas y stock en ML ─────────────
+  const INV = tool('ml_inventario'), INVW = tool('ml_inventario_escribir');
+  const stockDe = (sku) => bd.db().prepare('SELECT stock FROM inv_unidades WHERE sku = ?').get(sku)?.stock;
+  const ordenInv = (id, status, sku, cantidad, fechaOrden = new Date().toISOString()) => ({ id, status, date_created: fechaOrden, total_amount: 1000, currency_id: 'ARS', order_items: [{ item: { id: 'MLA9' + id, title: 'Inv ' + sku, seller_sku: sku }, quantity: cantidad, unit_price: 1000 }] });
+  await caso('inventario: todo arranca apagado y el kit se arma con el stock de sus componentes', async () => {
+    contiene(await INV.run({}), 'vacío y apagado');
+    contiene(await INV.run({ accion: 'kit', sku: 'kit-mate', componentes: [{ sku: 'MATE-CAL', cantidad: 1 }, { sku: 'BOMB-AC', cantidad: 2 }] }), 'KIT-MATE', '1 × MATE-CAL', '2 × BOMB-AC', 'falta el conteo de BOMB-AC, MATE-CAL');
+    contiene(await INV.run({ accion: 'contar', sku: 'KIT-MATE', cantidad: 5 }), 'es un kit');
+    contiene(await INV.run({ accion: 'kit', sku: 'MATE-KIT', componentes: [{ sku: 'MATE-CAL', cantidad: 1 }] }), 'KIT-');
+    contiene(await INV.run({ accion: 'ajustar', sku: 'MATE-CAL', cantidad: 3 }), 'apagado');
+    contiene(await INV.run({ accion: 'contar', sku: 'MATE-CAL', cantidad: 10, nombre: 'Mate calabaza' }), 'activado con 10');
+    contiene(await INV.run({ accion: 'contar', sku: 'BOMB-AC', cantidad: 7 }), 'activado con 7');
+    const v = await INV.run({ accion: 'ver' });
+    contiene(v, 'Mate calabaza', 'KIT-MATE', '| 3 |'); // min(10/1, 7/2) = 3 kits
+    contiene(await INV.run({ accion: 'ajustar', sku: 'BOMB-AC', cantidad: 2, motivo: 'compra' }), 'queda en 9');
+    contiene(await INV.run({ accion: 'ajustar', sku: 'BOMB-AC', cantidad: -2, motivo: 'rotura' }), 'queda en 7');
+  });
+  await caso('inventario: la venta pagada descuenta (kit y unidad, en las dos cuentas); la anterior al conteo no', async () => {
+    ordenesInv[777] = [ordenInv(9001, 'paid', 'KIT-MATE', 1), ordenInv(9000, 'paid', 'MATE-CAL', 4, new Date(Date.now() - 86400000).toISOString())];
+    ordenesInv[888] = [ordenInv(9101, 'paid', 'MATE-CAL', 2)];
+    contiene(await INV.run({ accion: 'sincronizar_ventas' }), '2 cuenta(s)', '3 descuento(s) nuevo(s)');
+    if (stockDe('MATE-CAL') !== 7) throw new Error('MATE-CAL tenía que quedar en 7 (10 − 1 del kit − 2 de la otra cuenta), quedó ' + stockDe('MATE-CAL'));
+    if (stockDe('BOMB-AC') !== 5) throw new Error('BOMB-AC tenía que quedar en 5 (7 − 2 del kit), quedó ' + stockDe('BOMB-AC'));
+    contiene(await INV.run({ accion: 'movimientos', sku: 'MATE-CAL' }), 'venta', 'orden 9001 (KIT-MATE ×1)', 'orden 9101', 'conteo_inicial');
+  });
+  await caso('inventario: la misma orden no descuenta dos veces (otra pasada, orden repetida, dos barridos a la vez)', async () => {
+    ordenesInv[777].push(ordenInv(9001, 'paid', 'KIT-MATE', 1)); // ML la devuelve dos veces
+    contiene(await INV.run({ accion: 'sincronizar_ventas' }), '0 descuento(s) nuevo(s)');
+    const inv = await import('../src/inventario.js');
+    await Promise.all([inv.sincronizarVentas(), inv.sincronizarVentas()]);
+    if (stockDe('MATE-CAL') !== 7 || stockDe('BOMB-AC') !== 5) throw new Error(`descontó de nuevo: MATE-CAL ${stockDe('MATE-CAL')}, BOMB-AC ${stockDe('BOMB-AC')}`);
+    const n = bd.db().prepare("SELECT COUNT(*) AS n FROM inv_movimientos WHERE tipo = 'venta'").get().n;
+    if (n !== 3) throw new Error('esperaba 3 movimientos de venta, hay ' + n);
+  });
+  await caso('inventario: la cancelación devuelve lo descontado una sola vez (y una cancelada nunca descontada no suma)', async () => {
+    ordenesInv[777] = [ordenInv(9001, 'cancelled', 'KIT-MATE', 1), ordenInv(9002, 'cancelled', 'MATE-CAL', 5)];
+    contiene(await INV.run({ accion: 'sincronizar_ventas' }), '2 devolución(es) por cancelación');
+    await INV.run({ accion: 'sincronizar_ventas' });
+    if (stockDe('MATE-CAL') !== 8 || stockDe('BOMB-AC') !== 7) throw new Error(`esperaba MATE-CAL 8 y BOMB-AC 7, quedó ${stockDe('MATE-CAL')} y ${stockDe('BOMB-AC')}`);
+    contiene(await INV.run({ accion: 'ver' }), '| 3 |'); // min(8, 7/2) = 3
+  });
+  let huellaInv = null;
+  await caso('inventario: vista previa por SKU en las dos cuentas, sin escribir; las de variantes quedan afuera', async () => {
+    const conSku = (sku) => [{ id: 'SELLER_SKU', value_name: sku }];
+    mercado.items = { ...(mercado.items || {}),
+      MLA901: { inventario: true, seller_id: 777, title: 'Kit matero', status: 'active', available_quantity: 5, attributes: conSku('KIT-MATE') },
+      MLA902: { inventario: true, seller_id: 777, title: 'Mate calabaza', status: 'paused', available_quantity: 20, attributes: conSku('MATE-CAL') },
+      MLA951: { inventario: true, seller_id: 888, title: 'Kit matero (tienda dos)', status: 'active', available_quantity: 3, attributes: conSku('KIT-MATE') },
+      MLA952: { inventario: true, seller_id: 888, title: 'Kit matero colores', status: 'active', available_quantity: 9, attributes: conSku('KIT-MATE'), variations: [{ id: 1, available_quantity: 4 }, { id: 2, available_quantity: 5 }] } };
+    porSkuDeTienda[777] = { ...(porSkuDeTienda[777] || {}), 'KIT-MATE': ['MLA901'], 'MATE-CAL': ['MLA902'] };
+    porSkuDeTienda[888] = { ...(porSkuDeTienda[888] || {}), 'KIT-MATE': ['MLA951', 'MLA952'] };
+    contiene(await INV.run({ accion: 'vista_previa' }), 'Nada que escribir'); // nada vinculado todavía
+    contiene(await INV.run({ accion: 'vincular', sku: 'NO-EXISTE' }), 'no está en el inventario');
+    contiene(await INV.run({ accion: 'vincular', sku: 'KIT-MATE' }), 'vinculado');
+    contiene(await INV.run({ accion: 'vincular', sku: 'mate-cal' }), 'vinculado');
+    const t = await INV.run({ accion: 'vista_previa' });
+    contiene(t, 'A escribir (2)', '| KIT-MATE | TIENDA_DEMO | MLA901', '| 5 | 3 |', '| MATE-CAL | TIENDA_DEMO | MLA902', '| 20 | 8 |', 'Ya están bien (1): MLA951 (TIENDA_DOS)', 'MLA952** (TIENDA_DOS) · KIT-MATE: tiene 2 variante(s)', 'Huella', 'palabra="STOCK"');
+    huellaInv = /Huella de esta vista previa: \*\*([0-9a-f]{12})\*\*/.exec(t)?.[1];
+    if (!huellaInv) throw new Error('no mostró la huella');
+    if (putsStock.length) throw new Error('la vista previa escribió en ML');
+  });
+  await caso('inventario: escritura solo con confirmar + STOCK + huella; respaldo, escribe y verifica releyendo', async () => {
+    contiene(await INVW.run({ confirmar: true, huella: huellaInv }), 'No escribí nada');
+    contiene(await INVW.run({ confirmar: true, palabra: 'dale', huella: huellaInv }), 'No escribí nada');
+    contiene(await INVW.run({ palabra: 'STOCK', huella: huellaInv }), 'No escribí nada');
+    contiene(await INVW.run({ confirmar: true, palabra: 'STOCK', huella: 'abcdef123456' }), 'cambiaron desde la vista previa');
+    if (putsStock.length) throw new Error('escribió sin la confirmación completa');
+    const t = await INVW.run({ confirmar: true, palabra: 'stock', huella: huellaInv });
+    contiene(t, '2 de 2 verificada(s)', '✅ **MLA901** (TIENDA_DEMO) · KIT-MATE · 5 → 3 · releída: 3', '✅ **MLA902** (TIENDA_DEMO) · MATE-CAL · 20 → 8', 'Respaldo del stock anterior');
+    if (mercado.items.MLA901.available_quantity !== 3 || mercado.items.MLA902.available_quantity !== 8) throw new Error('el stock no quedó escrito en ML');
+    if (mercado.items.MLA952.available_quantity !== 9 || putsStock.some((x) => x.id === 'MLA952' || x.id === 'MLA951')) throw new Error('tocó una publicación que no correspondía');
+    const respaldo = /Respaldo del stock anterior: `([^`]+)`/.exec(t)?.[1];
+    const r = JSON.parse(fs.readFileSync(respaldo, 'utf8'));
+    if (!r.cambios.some((x) => x.item_id === 'MLA901' && x.stock_anterior === 5 && x.stock_nuevo === 3)) throw new Error('el respaldo no tiene el stock anterior');
+    contiene(await INV.run({ accion: 'escrituras' }), 'MLA901', 'verificada');
+    contiene(await INV.run({ accion: 'vista_previa' }), 'Nada que escribir', 'Ya están bien (3)');
+    // Una venta nueva cambia el plan: la huella vieja ya no sirve
+    ordenesInv[888] = [ordenInv(9102, 'paid', 'MATE-CAL', 1)];
+    contiene(await INVW.run({ confirmar: true, palabra: 'STOCK', huella: huellaInv }), 'cambiaron desde la vista previa');
+    if (putsStock.length !== 2) throw new Error('escribió con una huella vieja');
+    ordenesInv = { 777: [], 888: [] };
   });
 
   // ───────────── El tablero del día ─────────────
