@@ -1509,6 +1509,18 @@ async function pruebas() {
     if (!fin.includes('Conector instalado')) throw new Error('no mostró confirmación');
     fs.rmSync(dirCfg, { recursive: true, force: true });
   });
+  await caso('instalador --local: corre esta copia con su nombre y redirect propios, sin pisar el conector publicado', async () => {
+    const dirCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-cfg-'));
+    fs.writeFileSync(path.join(dirCfg, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: { mercadolibre: { command: 'npx', args: ['-y', 'x'] } } }));
+    const hijo = spawn(process.execPath, ['src/stdio.js', 'instalar', '--app-id', 'APP-L', '--secret', 'SEC-L', '--local', '--nombre', 'productfactory-ml', '--redirect', 'https://ejemplo.github.io/pf/conectar.html'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dirCfg }, stdio: ['ignore', 'pipe', 'pipe'] });
+    await new Promise((res) => hijo.on('exit', res));
+    const cfg = JSON.parse(fs.readFileSync(path.join(dirCfg, 'claude_desktop_config.json'), 'utf8'));
+    const m = cfg.mcpServers['productfactory-ml'];
+    if (!m || m.command !== process.execPath || !m.args[0].endsWith(path.join('src', 'stdio.js')) || !fs.existsSync(m.args[0])) throw new Error('no apunta a la copia local');
+    if (m.env.ML_REDIRECT_URI !== 'https://ejemplo.github.io/pf/conectar.html') throw new Error('no guardó la redirect');
+    if (cfg.mcpServers.mercadolibre.args[1] !== 'x') throw new Error('pisó el conector publicado');
+    fs.rmSync(dirCfg, { recursive: true, force: true });
+  });
   await caso('modo stdio: initialize + tools/list', async () => {
     const hijo = spawn(process.execPath, ['src/stdio.js'], { env: { ...process.env } });
     let salida = '';

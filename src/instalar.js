@@ -8,9 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
 
 const REPO = 'github:kokesaurio/mercadolibre-sellers-mcp-algoritmo-Digital';
 const REDIRECT = 'https://kokesaurio.github.io/mercadolibre-sellers-mcp-algoritmo-Digital/conectar.html';
+// Entrada de esta copia (para --local: Claude corre este código y no el publicado en GitHub)
+const STDIO_LOCAL = path.join(path.dirname(fileURLToPath(import.meta.url)), 'stdio.js');
 
 export function rutaConfig() {
   if (process.env.CLAUDE_CONFIG_DIR) return path.join(process.env.CLAUDE_CONFIG_DIR, 'claude_desktop_config.json');
@@ -24,7 +27,7 @@ function flag(nombre) {
   return i > -1 ? process.argv[i + 1] : undefined;
 }
 
-export async function instalar({ appId, appSecret, soloLectura = false } = {}) {
+export async function instalar({ appId, appSecret, soloLectura = false, local = false, nombre = 'mercadolibre', redirect } = {}) {
   const archivo = rutaConfig();
   fs.mkdirSync(path.dirname(archivo), { recursive: true });
 
@@ -41,12 +44,13 @@ export async function instalar({ appId, appSecret, soloLectura = false } = {}) {
   }
 
   config.mcpServers = config.mcpServers || {};
-  config.mcpServers.mercadolibre = {
-    command: 'npx',
-    args: ['-y', REPO],
+  config.mcpServers[nombre] = {
+    command: local ? process.execPath : 'npx',
+    args: local ? [STDIO_LOCAL] : ['-y', REPO],
     env: {
       ML_APP_ID: String(appId),
       ML_APP_SECRET: String(appSecret),
+      ...(redirect ? { ML_REDIRECT_URI: String(redirect) } : {}),
       ...(soloLectura ? { ML_SOLO_LECTURA: '1' } : {}),
     },
   };
@@ -58,6 +62,9 @@ export async function mainInstalador() {
   console.log('── Instalador del conector de MercadoLibre para Claude ── Algoritmo Digital ──\n');
   let appId = flag('--app-id');
   let appSecret = flag('--secret');
+  const redirect = flag('--redirect');
+  const local = process.argv.includes('--local');
+  const nombre = flag('--nombre') || 'mercadolibre';
 
   if ((!appId || !appSecret) && !process.stdin.isTTY) {
     console.error('Faltan credenciales. Uso: npx -y ' + REPO + ' instalar --app-id TU_APP_ID --secret TU_SECRET');
@@ -66,7 +73,7 @@ export async function mainInstalador() {
   if (!appId || !appSecret) {
     console.log('Necesitás una aplicación gratis de MercadoLibre (2 minutos):');
     console.log('  1. Entrá a https://developers.mercadolibre.com.ar → Mis aplicaciones → Crear');
-    console.log('  2. URI de redirect (exacta): ' + REDIRECT);
+    console.log('  2. URI de redirect (exacta): ' + (redirect || REDIRECT));
     console.log('  3. Scopes: read, write y offline_access\n');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     appId = appId || (await rl.question('Pegá tu App ID: ')).trim();
@@ -75,8 +82,8 @@ export async function mainInstalador() {
   }
   if (!appId || !appSecret) { console.error('Sin App ID o Secret no se puede instalar.'); process.exit(1); }
 
-  const archivo = await instalar({ appId, appSecret, soloLectura: process.argv.includes('--solo-lectura') });
-  console.log('\n✅ Conector instalado en: ' + archivo);
+  const archivo = await instalar({ appId, appSecret, soloLectura: process.argv.includes('--solo-lectura'), local, nombre, redirect });
+  console.log('\n✅ Conector instalado ("' + nombre + '") en: ' + archivo + (local ? '\n   Corre esta copia local: ' + STDIO_LOCAL : ''));
   const [ma, mi] = process.versions.node.split('.').map(Number);
   if (ma < 22 || (ma === 22 && mi < 5)) {
     console.log(`\n⚠️ Tu Node.js es ${process.version}: el conector anda, pero la base de datos del equipo de trabajadores (historial) necesita Node 22.5 o superior.`);
