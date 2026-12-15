@@ -518,6 +518,78 @@ async function pruebas() {
     contiene(await CP.run({ copiar_de: 'MLA720', sin_costo: true }), 'infografía 2 (P2) mide 1200×1200');
     fs.rmSync(local);
   });
+  // ── Importar costos del PF2 viejo: base SQLite chica de ejemplo (nunca la real) ──
+  const dirPF2 = fs.mkdtempSync(path.join(os.tmpdir(), 'pf2-ejemplo-'));
+  const dbPF2 = path.join(dirPF2, 'factory.sqlite3');
+  {
+    const { DatabaseSync } = (await import('node:module')).createRequire(import.meta.url)('node:sqlite');
+    const b = new DatabaseSync(dbPF2);
+    b.exec(`CREATE TABLE finance_sku_costs (sku TEXT, recorded_at TEXT, body TEXT NOT NULL);
+      CREATE TABLE factory_skus_v1 (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, product_id TEXT NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE kits (sku TEXT PRIMARY KEY, name TEXT NOT NULL, origin_code TEXT, status TEXT NOT NULL, source TEXT, note TEXT, updated_at TEXT);
+      CREATE TABLE sku_norm_units (key TEXT PRIMARY KEY, account TEXT, item_id TEXT, variation_id TEXT, body TEXT NOT NULL);`);
+    const costo = b.prepare('INSERT INTO finance_sku_costs VALUES (?,?,?)');
+    const c = (sku, t, extra) => costo.run(sku, t, JSON.stringify({ sku, invoice: 'A', purchase_vat_percent: '21', other_costs: null, cost_includes_vat: false, ...extra }));
+    c('PF2-MATE', '2026-09-01T00:00:00+00:00', { purchase_cost: '1000' });
+    c('PF2-MATE', '2026-10-01T00:00:00+00:00', { purchase_cost: '1500' }); // manda la más nueva
+    c('NUV-PF2-TAZA', '2026-09-01T00:00:00+00:00', { purchase_cost: '1210', cost_includes_vat: true }); // RI: 1210 / 1,21
+    c('COMBO-PF2-DUO', '2026-09-01T00:00:00+00:00', { purchase_cost: '3000' });
+    c('KIT-PF2-DUO', '2026-09-02T00:00:00+00:00', { purchase_cost: '1710', other_costs: '100', parts: [{ amount: '1210', invoice: 'A', cost_includes_vat: true }, { amount: '500', invoice: 'NONE', cost_includes_vat: false }] });
+    c('PF2-IGUAL', '2026-09-01T00:00:00+00:00', { purchase_cost: '700', invoice: 'NONE' });
+    c('PF2-ROTO', '2026-09-01T00:00:00+00:00', { purchase_cost: 'abc' });
+    b.prepare('INSERT INTO factory_skus_v1 VALUES (?,?,?,?)').run('u1', 'PF2-SINCOSTO', 'p1', '{}');
+    b.prepare('INSERT INTO kits (sku, name, status) VALUES (?,?,?)').run('COMBO-PF2-SOLO', 'Combo sin costo', 'confirmed');
+    b.prepare('INSERT INTO sku_norm_units VALUES (?,?,?,?,?)').run('nuvela:MLA1:-', 'nuvela', 'MLA1', null, JSON.stringify({ current_sku: 'NUV-PF2-PUB' }));
+    b.close();
+  }
+  const huellaPF2 = () => { const st = fs.statSync(dbPF2); return `${st.size}:${st.mtimeMs}:${fs.readFileSync(dbPF2).toString('base64')}:${fs.readdirSync(dirPF2).join(',')}`; };
+  const huellaInicial = huellaPF2();
+  const ARCH_CEREBRO = path.join(dirTemp, 'cerebro.json');
+  const IMP = tool('ml_importar_costos_pf2');
+  await caso('importar costos PF2: vista previa con nuevos, distintos y sin costo; no escribe nada', async () => {
+    await tool('ml_cerebro').run({ accion: 'guardar', item_id: 'PF2-TAZA', costo: 999 });
+    await tool('ml_cerebro').run({ accion: 'guardar', item_id: 'PF2-IGUAL', costo: 700 });
+    const antes = fs.readFileSync(ARCH_CEREBRO, 'utf8');
+    process.env.PF2_DB = dirPF2; // carpeta: busca factory.sqlite3 adentro
+    const t = await IMP.run({});
+    delete process.env.PF2_DB;
+    contiene(t, 'Vista previa', 'solo lectura', 'SKU nuevos para el cerebro (2)', '**PF2-MATE**: $ 1.500', '**KIT-PF2-DUO**: $ 1.600',
+      'costo distinto al del cerebro (1)', '**PF2-TAZA**: cerebro $ 999 → PF2 $ 1.000', 'NUV-PF2-TAZA',
+      'sin costo en el PF2 (4)', 'KIT-PF2-SOLO (kits)', 'PF2-PUB (publicaciones)', 'PF2-SINCOSTO (catálogo)', 'PF2-ROTO',
+      'Iguales en los dos lados: 1', 'KIT-PF2-DUO sobre COMBO-PF2-DUO', 'confirmar=true');
+    if (t.includes('NUV-PF2-PUB') || /\*\*COMBO-/.test(t)) throw new Error('mostró un SKU no canónico');
+    if (fs.readFileSync(ARCH_CEREBRO, 'utf8') !== antes) throw new Error('la vista previa escribió el cerebro');
+    if (huellaPF2() !== huellaInicial) throw new Error('tocó la base del PF2');
+  });
+  await caso('importar costos PF2: confirmar respalda el cerebro y escribe por SKU canónico', async () => {
+    const antes = fs.readFileSync(ARCH_CEREBRO, 'utf8');
+    const t = await IMP.run({ ruta: dbPF2, confirmar: true });
+    contiene(t, 'importados al cerebro', '**2** SKU nuevos y **1** actualizados', 'Respaldo del cerebro anterior');
+    const resp = fs.readdirSync(dirTemp).filter((f) => f.startsWith('cerebro.respaldo-'));
+    if (resp.length !== 1 || fs.readFileSync(path.join(dirTemp, resp[0]), 'utf8') !== antes) throw new Error('el respaldo no es el cerebro anterior');
+    const cer = await import('../src/cerebro.js');
+    const ver = { 'PF2-MATE': 1500, 'PF2-TAZA': 1000, 'KIT-PF2-DUO': 1600, 'PF2-IGUAL': 700 };
+    for (const [k, v] of Object.entries(ver)) if (cer.costoDeSku(k) !== v) throw new Error(`${k}: ${cer.costoDeSku(k)} en vez de ${v}`);
+    for (const k of ['NUV-PF2-TAZA', 'COMBO-PF2-DUO', 'PF2-ROTO']) if (cer.costoDeSku(k) != null) throw new Error(`guardó ${k}`);
+    if (cer.leerCerebro().skus['PF2-TAZA'].pf2?.sku_original !== 'NUV-PF2-TAZA') throw new Error('no anotó el SKU original del PF2');
+    contiene(await IMP.run({ ruta: dbPF2 }), 'no hay nada para importar', 'SKU nuevos para el cerebro (0)');
+    contiene(await IMP.run({ ruta: dbPF2, confirmar: true }), 'nada para importar');
+    if (fs.readdirSync(dirTemp).filter((f) => f.startsWith('cerebro.respaldo-')).length !== 1) throw new Error('respaldó sin escribir');
+    if (huellaPF2() !== huellaInicial) throw new Error('tocó la base del PF2');
+  });
+  await caso('importar costos PF2: monotributo usa lo pagado (y suma IVA solo si se pide); ruta inexistente avisa', async () => {
+    contiene(await IMP.run({ ruta: dbPF2, regimen: 'monotributo' }), 'monotributo (lo pagado)', '**PF2-TAZA**: cerebro $ 1.000 → PF2 $ 1.210', '**KIT-PF2-DUO**: cerebro $ 1.600 → PF2 $ 1.810');
+    contiene(await IMP.run({ ruta: dbPF2, regimen: 'monotributo', sumar_iva_compra: true }), '**PF2-MATE**: cerebro $ 1.500 → PF2 $ 1.815');
+    let err = '';
+    try { await IMP.run({ ruta: path.join(dirPF2, 'no-existe') }); } catch (e) { err = e.message; }
+    contiene(err, 'No encuentro la base del PF2', 'PF2_DB');
+    let err2 = '';
+    const vacia = fs.mkdtempSync(path.join(os.tmpdir(), 'pf2-vacia-'));
+    try { await IMP.run({ ruta: vacia }); } catch (e) { err2 = e.message; }
+    contiene(err2, 'no está factory.sqlite3');
+    fs.rmSync(vacia, { recursive: true, force: true });
+  });
+  fs.rmSync(dirPF2, { recursive: true, force: true });
   await caso('ml_publicidad en vivo: detalle del anuncio y campañas', async () => {
     const t = await tool('ml_publicidad').run({ item_id: 'MLA111', dias: 30 });
     contiene(t, 'Product Ads', '15.000', 'ACOS', '12.5%', 'en vivo');
