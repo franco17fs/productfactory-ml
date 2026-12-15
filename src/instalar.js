@@ -11,7 +11,7 @@ import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'github:kokesaurio/mercadolibre-sellers-mcp-algoritmo-Digital';
-const REDIRECT = 'https://kokesaurio.github.io/mercadolibre-sellers-mcp-algoritmo-Digital/conectar.html';
+const REDIRECT = 'https://franco17fs.github.io/productfactory-ml/conectar.html';
 // Entrada de esta copia (para --local: Claude corre este código y no el publicado en GitHub)
 const STDIO_LOCAL = path.join(path.dirname(fileURLToPath(import.meta.url)), 'stdio.js');
 
