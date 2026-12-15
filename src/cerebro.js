@@ -8,6 +8,7 @@ import os from 'node:os';
 
 const DIR = process.env.MELI_CONFIG_DIR || path.join(os.homedir(), '.meli-sellers-mcp');
 const ARCHIVO = path.join(DIR, 'cerebro.json');
+export const RUTA_CEREBRO = ARCHIVO;
 
 export function leerCerebro() {
   try { return JSON.parse(fs.readFileSync(ARCHIVO, 'utf8')); }

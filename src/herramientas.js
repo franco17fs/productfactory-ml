@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MeliClient, MeliError, listarCuentas, urlDeAutorizacion, canjearCode, borrarCuenta, fijarPredeterminada } from './meli.js';
 import { VERSION, chequearActualizacion } from './version.js';
 import { leerCerebro, saberDe, aprender, olvidar, normalizarSku, skuDeItem, vincularSku, costoDeSku, publicacionesDeSku } from './cerebro.js';
+import { leerPF2, compararConCerebro, aplicarAlCerebro } from './importar_pf2.js';
 import { armarResultados, resultadosEnMarkdown, conectarDrive, desconectarDrive, configDrive, claveDrive, exportarADrive, detectarCarpetaDrive, CARPETA_NOMBRE } from './resultados.js';
 import { auditarItem } from './auditoria.js';
 import { muestraDeMercado, pulsoDeVisitas, analizarNicho, senal } from './nichos.js';
@@ -999,6 +1000,44 @@ export const TOOLS = [
         }).filter(Boolean).join('\n') : '- (ninguno)') +
         (Object.keys(d.skus || {}).length ? `\n\n## Costos por SKU (${Object.keys(d.skus).length})\n` + Object.entries(d.skus).map(([k, x]) => { const n = publicacionesDeSku(k).length; return `- **${k}**: costo ${dinero(x.costo)}${n ? ` · ${n} publicación(es)` : ''}`; }).join('\n') : '') +
         `\n\nTodo esto vive en tu máquina (cerebro.json) y nunca sale de ahí.`;
+    },
+  },
+  {
+    name: 'ml_importar_costos_pf2', title: 'Importar costos por SKU del Product Factory viejo', readOnly: true,
+    description: 'Trae al cerebro los costos por SKU cargados en el Product Factory viejo (app Python, tabla finance_sku_costs de factory.sqlite3). La base del PF2 se abre en SOLO LECTURA. Sin confirmar muestra una VISTA PREVIA: SKU nuevos, SKU con costo distinto al del cerebro y SKU que el PF2 conoce pero no tienen costo. Con confirmar=true escribe los nuevos y los distintos en el cerebro (respaldo de cerebro.json antes). El costo se calcula por régimen como el PF2: responsable_inscripto (Nuvela, default: sin IVA de la compra) o monotributo (Morfea: lo pagado). SKU canónico: se quita el prefijo NUV- y los COMBO- pasan a KIT-. Ruta de la base: parámetro ruta o variable PF2_DB (archivo o carpeta); por defecto ~/ProductFactory/factory-data. Nunca escribe en MercadoLibre.',
+    schema: {
+      confirmar: z.boolean().optional().describe('true para escribir en el cerebro lo que mostró la vista previa. Sin esto, solo muestra'),
+      regimen: z.enum(['responsable_inscripto', 'monotributo']).optional().describe('Cómo derivar el costo por unidad. Default responsable_inscripto (Nuvela)'),
+      sumar_iva_compra: z.boolean().optional().describe('Solo monotributo: sumar el IVA de las compras Factura A + IVA al costo (Morfea hoy no lo suma)'),
+      ruta: z.string().optional().describe('Ruta a factory.sqlite3 o a su carpeta (si no, PF2_DB o ~/ProductFactory/factory-data)'),
+    },
+    async run(args) {
+      const regimen = args.regimen || 'responsable_inscripto';
+      const pf2 = leerPF2(args.ruta, { regimen, sumarIvaCompra: !!args.sumar_iva_compra });
+      const cmp = compararConCerebro(pf2);
+      const din = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
+      const MAX = 40;
+      const lista = (xs, f) => xs.slice(0, MAX).map(f).join('\n') + (xs.length > MAX ? `\n- … y ${xs.length - MAX} más` : '');
+      const conCosto = [...pf2.costos.values()].filter((x) => x.costo != null).length;
+      const cab = [`- Base: \`${pf2.archivo}\` (abierta en solo lectura)`,
+        `- ${pf2.costos.size} SKU con costo cargado en el PF2 (${pf2.filas} registros con historial) · ${conCosto} con costo usable · ${pf2.sinCosto.length} SKU sin costo`,
+        `- Régimen: **${regimen === 'monotributo' ? 'monotributo' + (args.sumar_iva_compra ? ' (sumando el IVA de la compra)' : ' (lo pagado)') : 'responsable inscripto (sin IVA de la compra)'}**`];
+      const renombrados = [...pf2.costos.values()].filter((x) => x.motivo);
+      if (args.confirmar) {
+        if (!cmp.nuevos.length && !cmp.distintos.length) return ['# 🧠 Costos del PF2: nada para importar', ...cab, '', `Los ${cmp.iguales.length} SKU con costo ya están iguales en el cerebro.`].join('\n');
+        const r = aplicarAlCerebro(cmp, { regimen });
+        return ['# ✅ Costos del PF2 importados al cerebro', ...cab, '',
+          `- **${cmp.nuevos.length}** SKU nuevos y **${cmp.distintos.length}** actualizados (${r.escritos} en total). ${cmp.iguales.length} ya estaban iguales.`,
+          r.respaldo ? `- Respaldo del cerebro anterior: \`${r.respaldo}\`` : '- No había cerebro todavía: no hizo falta respaldo.',
+          pf2.sinCosto.length ? `- ${pf2.sinCosto.length} SKU siguen sin costo en el PF2: cargalos con ml_cerebro guardar item_id=<SKU> costo=…` : '',
+          '', 'Los costos quedaron por SKU: los usan todas las publicaciones con ese SKU (rentabilidad, resultados, crear publicación).'].filter((x) => x !== '').join('\n');
+      }
+      return ['# 🔎 Vista previa: costos del PF2 → cerebro', ...cab, '',
+        `## 🆕 SKU nuevos para el cerebro (${cmp.nuevos.length})`, cmp.nuevos.length ? lista(cmp.nuevos, (x) => `- **${x.sku}**: ${din(x.costo)}${x.motivo ? ` _(en el PF2: ${x.crudo}, ${x.motivo})_` : ''}`) : '- (ninguno)',
+        '', `## ✏️ SKU con costo distinto al del cerebro (${cmp.distintos.length})`, cmp.distintos.length ? lista(cmp.distintos, (x) => `- **${x.sku}**: cerebro ${din(x.antes)} → PF2 ${din(x.costo)}${x.motivo ? ` _(en el PF2: ${x.crudo}, ${x.motivo})_` : ''}`) : '- (ninguno)',
+        '', `## ❔ SKU sin costo en el PF2 (${cmp.sinCosto.length})`, cmp.sinCosto.length ? lista(cmp.sinCosto, (s) => `- ${s}${pf2.origenes.get(s) ? ` (${pf2.origenes.get(s)})` : ''}`) : '- (ninguno)',
+        '', `Iguales en los dos lados: ${cmp.iguales.length}.` + (renombrados.length ? ` SKU llevados al canónico (sin NUV-, combos con KIT-): ${renombrados.length}.` : '') + (pf2.choques.length ? ` ⚠️ ${pf2.choques.length} SKU estaban dos veces (ej. COMBO- y KIT-): quedó el canónico (${pf2.choques.slice(0, 3).map((c) => `${c.queda} sobre ${c.descartado}`).join(', ')}${pf2.choques.length > 3 ? '…' : ''}).` : ''),
+        '', cmp.nuevos.length || cmp.distintos.length ? `Nada se escribió todavía. Para cargar los ${cmp.nuevos.length + cmp.distintos.length} costos en el cerebro (con respaldo antes): \`ml_importar_costos_pf2 confirmar=true${args.regimen ? ' regimen=' + regimen : ''}\`.` : 'El cerebro ya tiene todos los costos del PF2: no hay nada para importar.'].join('\n');
     },
   },
   // ───────────────────────── Publicidad y rentabilidad ─────────────────────────
