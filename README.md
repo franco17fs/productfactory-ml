@@ -26,17 +26,17 @@ Claude ──MCP──► este conector ──OAuth 2.0 + PKCE──► API ofic
 
 ## Product Factory 2.0 (esta copia)
 
-Esta carpeta es la base del Product Factory 2.0 de Morfea y Nuvela, armada aparte del PF2 en Python (`C:\Users\fscha\ProductFactory`), que no se toca.
+Fork de [mercadolibre-sellers-mcp-algoritmo-Digital](https://github.com/kokesaurio/mercadolibre-sellers-mcp-algoritmo-Digital) (MIT) para uso propio: base del Product Factory 2.0 de Morfea y Nuvela. Lo que sigue más abajo es el README original.
 
-**Usá una app de ML propia para este conector, no la del PF2.** ML rota el refresh token en cada uso: si los dos sistemas compartieran app y tokens, se desconectarían entre sí.
+**Usá una app de ML propia para este conector, no la del sistema anterior.** ML rota el refresh token en cada uso: si los dos sistemas compartieran app y tokens, se desconectarían entre sí.
 
 Instalación en Claude Desktop, corriendo esta copia (no la publicada en GitHub) y sin pisar un conector `mercadolibre` que ya tengas:
 
 ```powershell
-node src/stdio.js instalar --local --nombre productfactory-ml --app-id TU_APP_ID --secret TU_SECRET
+node src/stdio.js instalar --local --nombre productfactory-ml --redirect https://franco17fs.github.io/productfactory-ml/conectar.html --app-id TU_APP_ID --secret TU_SECRET
 ```
 
-- `--redirect URL`: la redirect URI de tu app. Por defecto es la página `conectar.html` de Algoritmo Digital, que solo muestra el código y no lo envía a ningún lado; además, con PKCE el código no sirve sin el verificador, que queda en tu computadora. Si preferís una página tuya, publicá `docs/conectar.html` en tu propio GitHub Pages y pasá esa URL acá y en el DevCenter.
+- `--redirect URL`: la redirect URI de tu app, que tiene que coincidir exacta con la del DevCenter. Para este fork es `https://franco17fs.github.io/productfactory-ml/conectar.html` (GitHub Pages de este repo, carpeta `docs/`). La página solo muestra el código y no lo envía a ningún lado; además, con PKCE el código no sirve sin el verificador, que queda en tu computadora.
 - Después reiniciá Claude Desktop y conectá **cada cuenta (Morfea y Nuvela)** con `ml_conectar`, de a una, cerrando la sesión de ML entre una y otra.
 
 ## Por qué este y no otro
