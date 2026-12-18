@@ -6,6 +6,8 @@ import { leerCerebro, saberDe, aprender, olvidar, normalizarSku, skuDeItem, vinc
 import { leerPF2, compararConCerebro, aplicarAlCerebro } from './importar_pf2.js';
 import { armarResultados, resultadosEnMarkdown, conectarDrive, desconectarDrive, configDrive, claveDrive, exportarADrive, detectarCarpetaDrive, CARPETA_NOMBRE } from './resultados.js';
 import { auditarItem } from './auditoria.js';
+import { buscarSitio, panoramaCatalogo, panoramaEnTexto, esBloqueo, SIN_BUSCADOR } from './buscador.js';
+import { ESTADO_CATALOGO } from './postventa.js';
 import { muestraDeMercado, pulsoDeVisitas, analizarNicho, senal } from './nichos.js';
 import { revisarDescripcion, material, estadoVideo, traerClips as traerClipsML, preguntasRecientes, auditarPreguntas, armarMejorada, respaldar, fotosDe, FAQ_MAXIMO, DIAS_PREGUNTAS } from './mejorador.js';
 import { generarTablero, abrirEnNavegador } from './tablero.js';
@@ -426,8 +428,9 @@ export const TOOLS = [
 
   {
     name: 'ml_crear_publicacion', title: 'Crear publicación', readOnly: false,
-    description: 'CREA una publicación real en la tienda. Con `copiar_de` clona una publicación existente (título, categoría, atributos, fotos, descripción) y permite pisar título/precio/stock — ideal para duplicar entre tus propias cuentas. Usar solo con confirmación explícita del usuario. COSTO POR SKU: si la publicación tiene SKU (parámetro sku, o el que trae copiar_de) y ese SKU ya tiene costo en el cerebro, la nueva publicación usa ese costo sola. Si no hay costo para ese SKU, la herramienta NO publica y pide el costo: preguntárselo al vendedor y volver a llamar con costo=… (o sin_costo=true si no lo quiere cargar). REGLAS DE LA CASA (Morfea/Nuvela): SKU sin prefijo NUV- y kits con KIT- (un SKU mal formado no se publica); al copiar de Morfea a Nuvela sin precio, el precio se calcula como Morfea × 1,21 (y se avisa si el que se pasa no cumple); al copiar entre cuentas conviene pasar titulo y descripcion propios; se revisan las medidas de las fotos (principal 1200×1200, infografías 1600×1200) y las 3 cuotas sin interés (Premium con campaña de 3 cuotas). Las reglas avisan en la respuesta: mostrarle esos avisos al vendedor.',
+    description: 'CREA una publicación real en la tienda. Sin confirmar=true NO publica: muestra la VISTA PREVIA (título, precio, ganancia estimada, avisos) y la pasa por el validador de MercadoLibre. Mostrársela al vendedor y volver a llamar con confirmar=true solo con su OK. Con `copiar_de` clona una publicación existente (título, categoría, atributos, fotos, descripción) y permite pisar título/precio/stock — ideal para duplicar entre tus propias cuentas. Usar solo con confirmación explícita del usuario. COSTO POR SKU: si la publicación tiene SKU (parámetro sku, o el que trae copiar_de) y ese SKU ya tiene costo en el cerebro, la nueva publicación usa ese costo sola. Si no hay costo para ese SKU, la herramienta NO publica y pide el costo: preguntárselo al vendedor y volver a llamar con costo=… (o sin_costo=true si no lo quiere cargar). REGLAS DE LA CASA (Morfea/Nuvela): SKU sin prefijo NUV- y kits con KIT- (un SKU mal formado no se publica); al copiar de Morfea a Nuvela sin precio, el precio se calcula como Morfea × 1,21 (y se avisa si el que se pasa no cumple); al copiar entre cuentas conviene pasar titulo y descripcion propios; se revisan las medidas de las fotos (principal 1200×1200, infografías 1600×1200) y las 3 cuotas sin interés (Premium con campaña de 3 cuotas). Las reglas avisan en la respuesta: mostrarle esos avisos al vendedor.',
     schema: { ...cuentaParam,
+      confirmar: z.boolean().optional().describe('true = publicar de verdad (solo con OK explícito del vendedor después de ver la vista previa)'),
       copiar_de: z.string().optional().describe('item_id a clonar (ej MLA123...). Solo copiar fotos/textos si son propios'),
       titulo: z.string().optional().describe('Título (≤60 caracteres). Obligatorio si no hay copiar_de. Al copiar a la otra cuenta, pasar uno propio'),
       precio: z.number().optional(), stock: z.number().optional(),
@@ -513,6 +516,35 @@ export const TOOLS = [
         const fotos = o.pictures.map((p) => ({ nombre: p.id || p.secure_url || p.url, medidas: medidasDeTexto(p.max_size) }));
         if (fotos.every((f) => f.medidas)) avisos.push(...reglaImagenes(fotos));
       }
+      // Cuentas con el formato nuevo de ML (User Products): se manda family_name y ML arma el título
+      const tituloPedido = cuerpo.title;
+      const yo = await c.get('/users/me');
+      if ((yo.tags || []).includes('user_product_seller')) { cuerpo.family_name = cuerpo.title; delete cuerpo.title; }
+      if (args.confirmar !== true) {
+        let fallas = [], validado = true;
+        try { await c.post('/items/validate', cuerpo); }
+        catch (e) {
+          if (e.status !== 400) validado = false;
+          else if (e.causas) fallas = e.causas.filter((x) => x.type !== 'warning').map((x) => x.message || x.code);
+          else fallas = [e.message];
+        }
+        let numeros = '- **Ganancia:** sin calcular (falta el costo)';
+        const costo = args.costo ?? costoSku;
+        if (costo != null && cuerpo.price) {
+          const f = await comisionML(c, yo.site_id || 'MLA', cuerpo.price, cuerpo.listing_type_id, new Map(), { category_id: cuerpo.category_id });
+          const envio = o && String(o.seller_id) === String(yo.id) ? await costoEnvioDe(c, yo.id, o.id) : null;
+          const r = rentabilidadDe({ precio: cuerpo.price, pct: f.pct, fijo: f.fijo, costo, impuestos_pct: fiscalDe(yo.id).pct ?? 0, envio: envio ?? 0 });
+          numeros = `- **Ganancia estimada:** ${money(Math.round(r.ganancia))} por unidad (${r.margen.toFixed(1)}%), con costo ${money(costo)}${envio == null ? ' — sin contar envío gratis, si corresponde' : envio > 0 ? ` y envío ${money(envio)}` : ''}`;
+        }
+        if (skuCasa) {
+          try {
+            const ya = (await c.get(`/users/${yo.id}/items/search`, { seller_sku: skuCasa, status: 'active', limit: 50 })).results || [];
+            if (ya.length) avisos.push(`👯 Ya hay ${ya.length} publicación(es) activa(s) con el SKU ${skuCasa} en esta cuenta: ${ya.slice(0, 4).join(', ')}.`);
+          } catch {}
+        }
+        return `# 👀 Vista previa: todavía NO se publicó nada\n- **Cuenta:** ${yo.nickname}\n- **Título:** ${tituloPedido}\n- **Precio:** ${money(cuerpo.price, cuerpo.currency_id)} · **Stock:** ${cuerpo.available_quantity} · **Tipo:** ${cuerpo.listing_type_id === 'gold_pro' ? 'Premium' : cuerpo.listing_type_id === 'gold_special' ? 'Clásica' : cuerpo.listing_type_id}\n- **Categoría:** ${cuerpo.category_id} · **SKU:** ${skuCasa || '(sin SKU)'} · **Fotos:** ${cuerpo.pictures?.length ?? 0}\n- **Descripción:** ${(args.descripcion ?? descripcionOrigen) ? (args.descripcion ?? descripcionOrigen).length + ' caracteres' : 'sin descripción'}\n${numeros}\n\n` +
+          (fallas.length ? `❌ **MercadoLibre la rechazaría:**\n${fallas.map((x) => '- ' + x).join('\n')}` : validado ? '✅ El validador de MercadoLibre no marca errores. Para publicarla: la misma llamada con confirmar=true, solo con el OK del vendedor.' : '⚠️ No pude pasarla por el validador de MercadoLibre.') + bloqueReglas(avisos);
+      }
       const nuevo = await c.post('/items', cuerpo);
       // 📏 Regla 2: 3 cuotas sin interés siempre (ML no deja activarlas por API: se verifica y se avisa)
       if (nuevo.id) {
@@ -533,7 +565,7 @@ export const TOOLS = [
           lineaCosto = `💰 Costo ${money(costoSku)} tomado del SKU **${sku}**${de && de !== sku ? ` (el mismo producto que ${de})` : ''}: ya cuenta para la rentabilidad y los números.`;
         } else lineaCosto = '⚠️ Publicada sin costo cargado: los números de este producto van a salir parciales hasta que me lo digas.';
       }
-      return `✅ Publicación creada: **${nuevo.id}** — ${nuevo.title ?? cuerpo.title} a ${money(nuevo.price ?? cuerpo.price, cuerpo.currency_id)}\n${nuevo.permalink ?? ''}\nQueda en estado ${nuevo.status ?? 'active'}: revisala en tu panel de MercadoLibre.${lineaCosto ? '\n' + lineaCosto : ''}` + bloqueReglas(avisos);
+      return `✅ Publicación creada: **${nuevo.id}** — ${nuevo.title ?? tituloPedido} a ${money(nuevo.price ?? cuerpo.price, cuerpo.currency_id)}\n${nuevo.permalink ?? ''}\nQueda en estado ${nuevo.status ?? 'active'}: revisala en tu panel de MercadoLibre.${lineaCosto ? '\n' + lineaCosto : ''}` + bloqueReglas(avisos);
     },
   },
   // ───────────────────────────── Preguntas ─────────────────────────────
@@ -585,7 +617,8 @@ export const TOOLS = [
     async run(args) {
       const c = cliente(args);
       const r = await c.get(`/items/${args.item_id}/price_to_win`, { version: 'v2' });
-      const estado = r.status === 'winning' ? '🏆 GANANDO el catálogo' : `❌ Perdiendo (${r.status ?? 'sin datos'})`;
+      const estado = r.status === 'winning' ? '🏆 GANANDO el catálogo' : r.status === 'competing' ? '❌ Perdiendo' : ESTADO_CATALOGO[r.status] || (r.status === 'not_listed' ? '⚪ No está compitiendo en el catálogo' : `Sin datos (${r.status ?? '—'})`);
+      if (r.price_to_win == null && r.current_price == null) return `## ${args.item_id} — catálogo\n- ${estado}${r.reason?.length ? ` (${r.reason.join(', ')})` : ''}`;
       return [`## ${args.item_id} — catálogo`, `- ${estado}`,
         `- **Tu precio:** ${money(r.current_price)} · **Precio para ganar:** ${money(r.price_to_win)}`,
         r.boosts?.length ? `- Factores además del precio: ${r.boosts.map((b) => b.id).join(', ')}` : ''].filter(Boolean).join('\n');
@@ -598,7 +631,9 @@ export const TOOLS = [
     async run(args) {
       const c = cliente(args);
       const sitio = args.sitio || (await c.get('/users/me')).site_id || 'MLA';
-      const r = await c.get(`/sites/${sitio}/search`, { q: args.consulta, limit: args.limite ?? 10 });
+      let r;
+      try { r = await buscarSitio(c, sitio, { q: args.consulta, limit: args.limite ?? 10 }); }
+      catch (e) { if (!esBloqueo(e)) throw e; return panoramaEnTexto(args.consulta, await panoramaCatalogo(c, sitio, args.consulta, { limite: args.limite ?? 10 })); }
       const filas = (r.results || []).map((x) => `- ${x.title} · ${money(x.price, x.currency_id)} · vendedor ${x.seller?.nickname ?? x.seller?.id ?? '—'}${x.shipping?.free_shipping ? ' · envío gratis' : ''}`);
       return `## "${args.consulta}" en ${sitio} (${r.paging?.total ?? 0} resultados)\n` + (filas.join('\n') || 'Sin resultados.');
     },
@@ -764,12 +799,15 @@ export const TOOLS = [
       const ids = busqueda.results || [];
       if (!ids.length) return 'No hay publicaciones para auditar con ese filtro.';
       const sitio = (await c.get('/users/me')).site_id || 'MLA';
-      const auditorias = [];
-      for (const itemId of ids) {
-        let desde = null; try { desde = precioSinCambiosDesde(itemId); } catch {}
-        const a = await auditarItem(c, itemId, { sitio, sellerId: id, precioSinCambiosDesde: desde });
-        auditorias.push({ ...a, problemas: a.problemas.map((p) => p.texto) });
-      }
+      const auditorias = [], cola = [...ids];
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        while (cola.length) {
+          const itemId = cola.shift();
+          let desde = null; try { desde = precioSinCambiosDesde(itemId); } catch {}
+          const a = await auditarItem(c, itemId, { sitio, sellerId: id, precioSinCambiosDesde: desde });
+          auditorias.push({ ...a, problemas: a.problemas.map((p) => p.texto) });
+        }
+      }));
       auditorias.sort((a, b) => b.problemas.length - a.problemas.length);
       const filas = auditorias.map((a) => `### ${a.semaforo} ${a.id} — ${a.titulo}\n` + (a.problemas.length ? a.problemas.map((p) => '- ' + p).join('\n') : '- Sin problemas detectados en el checklist básico'));
       const rojas = auditorias.filter((a) => a.semaforo === '🔴').length, amarillas = auditorias.filter((a) => a.semaforo === '🟡').length;
@@ -1789,7 +1827,8 @@ export const TOOLS = [
       const sitio = args.sitio || (await c.get('/users/me')).site_id || 'MLA';
       const dinero = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 });
       if (args.categoria) {
-        const hl = await c.get(`/highlights/${sitio}/category/${args.categoria}`);
+        let hl, sinRanking = false;
+        try { hl = await c.get(`/highlights/${sitio}/category/${args.categoria}`); } catch (e) { if (!esBloqueo(e)) throw e; hl = {}; sinRanking = true; }
         const ids = (hl.content || []).filter((x) => x.type === 'ITEM').slice(0, 20);
         let detalles = {};
         if (ids.length) {
@@ -1802,12 +1841,14 @@ export const TOOLS = [
         });
         let trends = [];
         try { const t = await c.get(`/trends/${sitio}/${args.categoria}`); trends = (Array.isArray(t) ? t : []).slice(0, 8).map((x) => x.keyword); } catch {}
-        return `# 🏆 Artículos ganadores — categoría ${args.categoria}\n\n## Ranking oficial de más vendidos (highlights de MercadoLibre)\n` + (filas.length ? filas.join('\n') : 'Esta categoría no publica ranking de más vendidos.') +
+        return `# 🏆 Artículos ganadores — categoría ${args.categoria}\n\n## Ranking oficial de más vendidos (highlights de MercadoLibre)\n` + (filas.length ? filas.join('\n') : sinRanking ? '⚠️ MercadoLibre no le da a esta aplicación acceso al ranking de más vendidos.' : 'Esta categoría no publica ranking de más vendidos.') +
           (trends.length ? `\n\n## 📈 Qué está buscando la gente en la categoría\n` + trends.map((k, i) => `${i + 1}. ${k}`).join('\n') : '') +
           `\n\n**Cómo leerlo:** un producto que está en el ranking Y coincide con una tendencia es demanda validada. Antes de entrar: ml_buscar para medir la competencia de esa keyword y ml_comisiones para validar el margen.`;
       }
       if (args.busqueda) {
-        const r = await c.get(`/sites/${sitio}/search`, { q: args.busqueda, limit: 20 });
+        let r;
+        try { r = await buscarSitio(c, sitio, { q: args.busqueda, limit: 20 }); }
+        catch (e) { if (!esBloqueo(e)) throw e; return panoramaEnTexto(args.busqueda, await panoramaCatalogo(c, sitio, args.busqueda)); }
         const items = r.results || [];
         if (!items.length) return `Sin resultados para "${args.busqueda}".`;
         const total = r.paging?.total ?? items.length;
@@ -1860,7 +1901,13 @@ export const TOOLS = [
       for (const o of objetivos) {
         let nombre = o.q;
         if (o.categoria) { try { nombre = (await c.get(`/categories/${o.categoria}`)).name || o.categoria; } catch { nombre = o.categoria; } }
-        const m = await muestraDeMercado(c, sitio, { ...o, muestra });
+        let m;
+        try { m = await muestraDeMercado(c, sitio, { ...o, muestra }); }
+        catch (e) {
+          if (!esBloqueo(e)) throw e;
+          const q = o.q || nombre;
+          return `# Nicho «${q}»: no se puede analizar\n\nEl análisis de rotación, competencia y precios necesita el buscador. ${SIN_BUSCADOR}\n\n` + panoramaEnTexto(q, await panoramaCatalogo(c, sitio, q)).split('\n').slice(2).join('\n');
+        }
         const conRot = m.items.filter((x) => x.vendidos != null && x.inicio).sort((a, b) => b.vendidos / (Date.now() - b.inicio) - a.vendidos / (Date.now() - a.inicio));
         const pulso = await pulsoDeVisitas(c, conRot.slice(0, objetivos.length > 1 ? 5 : 8).map((x) => x.id));
         analisis.push({ nombre, o, a: analizarNicho(m.items, { enTendencias: enTend(nombre), pulso, palabra: nombre, total: m.total }) });

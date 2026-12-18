@@ -27,6 +27,7 @@ const itemsPorEstado = { active: ['MLA111', 'MLA222'], under_review: [], paused:
 let activos888 = null; const porSkuDeTienda = {}; // multicuenta: publicaciones de la segunda tienda y búsqueda por SKU
 let portadaPobre = [];
 let ordenesInv = { 777: [], 888: [] }; const putsStock = []; // inventario propio: órdenes por cuenta y escrituras de stock
+const validadas = [];
 let ptwMLA111 = { status: 'competing', current_price: 42000, price_to_win: 39900, boosts: [{ id: 'fulfillment' }] };
 let preguntasPend = [{ id: 555, item_id: 'MLA111', text: '¿Tenés stock?', date_created: new Date(Date.now() - 10 * 60000).toISOString() }];
 let mensajesPend = [];
@@ -152,6 +153,11 @@ export function crearMockMeli() {
     if (req.body.plain_text.length > 50000) return res.status(400).json({ message: 'descripción demasiado larga' });
     descripciones[req.params.id] = req.body.plain_text; descripcionesPut.push({ id: req.params.id, query: req.query, texto: req.body.plain_text });
     res.json({ plain_text: req.body.plain_text });
+  });
+  app.post('/items/validate', auth, (req, res) => {
+    validadas.push(req.body);
+    if (mercado.rechazo) return res.status(400).json({ message: 'Validation error', cause: mercado.rechazo });
+    res.status(204).end();
   });
   app.post('/items', auth, (req, res) => {
     ultimoItemCreado = req.body;
@@ -294,7 +300,7 @@ async function pruebas() {
     if (d2.cuentas['777'].refresh_token !== 'REFRESH-2') throw new Error('no rotó el refresh token');
   });
   await caso('ml_crear_publicacion clona con copiar_de y pisa precio (escritura)', async () => {
-    const t = await tool('ml_crear_publicacion').run({ copiar_de: 'MLA111', precio: 45000, titulo: 'Producto MLA111 copia', sin_costo: true });
+    const t = await tool('ml_crear_publicacion').run({ confirmar: true, copiar_de: 'MLA111', precio: 45000, titulo: 'Producto MLA111 copia', sin_costo: true });
     contiene(t, 'Publicada sin costo cargado');
     contiene(t, 'MLA999', '45.000');
     if (!ultimoItemCreado.pictures || ultimoItemCreado.category_id == null) throw new Error('no clonó fotos/categoría del origen');
@@ -389,7 +395,7 @@ async function pruebas() {
     contiene(await tool('ml_cerebro').run({ accion: 'olvidar', item_id: 'MLA999X' }), 'Olvidado');
   });
   await caso('costo por SKU: la publicación nueva con el mismo SKU usa ese costo; sin costo, pregunta antes de publicar', async () => {
-    const CP = tool('ml_crear_publicacion'), CER = tool('ml_cerebro'), REN = tool('ml_rentabilidad');
+    const CP = { run: (a) => tool('ml_crear_publicacion').run({ confirmar: true, ...a }) }, CER = tool('ml_cerebro'), REN = tool('ml_rentabilidad');
     const cer = await import('../src/cerebro.js');
     mercado.items = { ...(mercado.items || {}),
       MLA444: { attributes: [{ id: 'SELLER_SKU', value_name: 'ter-1l' }], category_id: 'MLA1', pictures: [] },
@@ -458,7 +464,7 @@ async function pruebas() {
     if (reglas.skuCanonico('KIT-MATE-BOMBILLA').error) throw new Error('rechazó un kit bien formado');
     for (const malo of ['KIT_MATE', 'KIT-', 'kit mate', 'TER 1L', '-TER', 'TER--1L', 'TER#1']) if (!reglas.skuCanonico(malo).error) throw new Error('aceptó ' + malo);
     if (!reglas.skuCanonico('MATE-9', { titulo: 'Kit mate y bombilla' }).avisos.some((a) => a.includes('KIT-'))) throw new Error('no avisó kit sin KIT-');
-    const CP = tool('ml_crear_publicacion');
+    const CP = { run: (a) => tool('ml_crear_publicacion').run({ confirmar: true, ...a }) };
     ultimoItemCreado = null;
     contiene(await CP.run({ titulo: 'Termo', categoria: 'MLA1', sku: 'NUV-TER-1L', sin_costo: true }), '✅ Publicación creada', 'saqué el prefijo NUV-', '**TER-1L**');
     if (!ultimoItemCreado.attributes.some((a) => a.id === 'SELLER_SKU' && a.value_name === 'TER-1L')) throw new Error('cargó el SKU con NUV-');
@@ -469,7 +475,7 @@ async function pruebas() {
   });
   await caso('reglas de la casa: 3 cuotas sin interés — Premium sin campaña avisa (no se activa por API), Clásica avisa, con 3x_campaign calla', async () => {
     if (reglas.revisarCuotas({ listing_type_id: 'gold_pro', tags: ['3x_campaign'] }).length) throw new Error('avisó con la campaña activa');
-    const CP = tool('ml_crear_publicacion');
+    const CP = { run: (a) => tool('ml_crear_publicacion').run({ confirmar: true, ...a }) };
     mercado.items.MLA999 = { listing_type_id: 'gold_pro', tags: ['good_quality_picture'] };
     contiene(await CP.run({ titulo: 'Termo P', categoria: 'MLA1', tipo: 'gold_pro', sin_costo: true }), 'Reglas de la casa', 'falta el tag 3x_campaign', 'ML no permite activarla por API');
     mercado.items.MLA999 = { listing_type_id: 'gold_pro', tags: ['3x_campaign'] };
@@ -480,7 +486,7 @@ async function pruebas() {
   });
   await caso('reglas de la casa: precio Nuvela = Morfea × 1,21 — se calcula al copiar sin precio y avisa si no cumple', async () => {
     if (reglas.precioNuvelaDe(10000) !== 12100 || reglas.precioNuvelaDe(9999) !== 12099) throw new Error('redondeo mal');
-    const CP = tool('ml_crear_publicacion');
+    const CP = { run: (a) => tool('ml_crear_publicacion').run({ confirmar: true, ...a }) };
     await conCasa(async () => {
       contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', titulo: 'Termo Nuvela 1L', descripcion: 'Texto Nuvela', sin_costo: true }), 'Precio calculado', 'Morfea $ 10.000', 'Nuvela **$ 12.100**');
       if (ultimoItemCreado.price !== 12100) throw new Error('no calculó el precio: ' + ultimoItemCreado.price);
@@ -509,7 +515,7 @@ async function pruebas() {
     fs.rmSync(archivo);
   });
   await caso('reglas de la casa: título y descripción propios al copiar entre cuentas', async () => {
-    const CP = tool('ml_crear_publicacion');
+    const CP = { run: (a) => tool('ml_crear_publicacion').run({ confirmar: true, ...a }) };
     await conCasa(async () => {
       contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', sin_costo: true }), 'Nuvela va a quedar con el mismo título y la misma descripción');
       contiene(await CP.run({ cuenta: '888', copiar_de: 'MLA720', titulo: 'Termo Nuvela 1L', sin_costo: true }), 'la misma descripción');
@@ -524,7 +530,7 @@ async function pruebas() {
     if (jpg?.ancho !== 1600 || jpg?.alto !== 1200) throw new Error('JPEG mal medido: ' + JSON.stringify(jpg));
     const local = path.join(dirTemp, 'info.png'); fs.writeFileSync(local, cabeceraImagen(1600, 1200));
     const base = `http://localhost:${PUERTO}`;
-    const CP = tool('ml_crear_publicacion');
+    const CP = { run: (a) => tool('ml_crear_publicacion').run({ confirmar: true, ...a }) };
     const t = await CP.run({ titulo: 'Termo fotos', categoria: 'MLA1', sin_costo: true, imagenes: [`${base}/img/1200/1200.png`, `${base}/img/1000/1200.jpg`, local, path.join(dirTemp, 'no-existe.png'), `${base}/fotos/no-imagen`] });
     contiene(t, '✅ Publicación creada', 'infografía 2', '1000×1200', '1600×1200', 'el archivo no existe', 'infografía 5', 'ML solo toma fotos por URL');
     if (/principal/.test(t) || /infografía 3/.test(t)) throw new Error('avisó fotos que están bien: ' + t);
@@ -629,6 +635,58 @@ async function pruebas() {
     mercado.envioGratis = { MLA111: 3000 };
     try { contiene(await tool('ml_rentabilidad').run({ item_id: 'MLA111' }), 'tarifa actual de ML', '3.000', '7.420'); }
     finally { delete mercado.envioGratis; }
+  });
+  await caso('crear publicación: sin confirmar es vista previa, valida en ML y no crea nada', async () => {
+    const CR = tool('ml_crear_publicacion'), pedido = { copiar_de: 'MLA111', precio: 45000, titulo: 'Solo vista previa', costo: 20000 };
+    ultimoItemCreado = null; validadas.length = 0;
+    const cer = await import('../src/cerebro.js'), antes = fs.readFileSync(cer.RUTA_CEREBRO, 'utf8');
+    contiene(await CR.run(pedido), 'NO se publicó nada', 'Solo vista previa', '45.000', 'Ganancia estimada', 'no marca errores', 'confirmar=true');
+    if (ultimoItemCreado) throw new Error('la vista previa publicó');
+    if (validadas.length !== 1) throw new Error('no pasó por el validador');
+    if (fs.readFileSync(cer.RUTA_CEREBRO, 'utf8') !== antes) throw new Error('la vista previa guardó datos');
+    mercado.rechazo = [{ type: 'warning', message: 'solo un aviso' }];
+    try {
+      contiene(await CR.run(pedido), 'no marca errores');
+      mercado.rechazo.push({ type: 'error', message: 'falta la marca' });
+      const t = await CR.run(pedido); contiene(t, 'la rechazaría', 'falta la marca'); if (t.includes('solo un aviso')) throw new Error('mostró una advertencia como error');
+    } finally { delete mercado.rechazo; }
+    if (ultimoItemCreado) throw new Error('la vista previa publicó');
+  });
+  await caso('crear publicación: en cuentas User Products manda family_name en vez de título', async () => {
+    const { MeliClient } = await import('../src/meli.js'), get = MeliClient.prototype.get;
+    MeliClient.prototype.get = async function (r, q) { const x = await get.call(this, r, q); return r === '/users/me' ? { ...x, tags: ['user_product_seller'] } : x; };
+    try {
+      validadas.length = 0;
+      contiene(await tool('ml_crear_publicacion').run({ copiar_de: 'MLA111', titulo: 'Con familia', sin_costo: true }), 'Con familia');
+      if (validadas[0]?.family_name !== 'Con familia' || 'title' in validadas[0]) throw new Error('no usó family_name');
+    } finally { MeliClient.prototype.get = get; }
+  });
+  await caso('buscador cerrado por ML: avisa, muestra lo que hay y no insiste', async () => {
+    const { buscarSitio, panoramaCatalogo, panoramaEnTexto, olvidarBloqueos } = await import('../src/buscador.js');
+    const { MeliError } = await import('../src/meli.js');
+    let llamadas = 0;
+    const c = { userId: 'bloqueada', get: async (r) => {
+      if (r === '/sites/MLA/search') { llamadas++; throw new MeliError(403, 'forbidden'); }
+      if (r === '/products/search') return { paging: { total: 3 }, results: [{ id: 'MLA9', name: 'Kit de prueba' }] };
+      if (r.includes('domain_discovery')) return [{ category_id: 'MLA77', category_name: 'Kits' }];
+      if (r === '/trends/MLA/MLA77') return [{ keyword: 'kit perro' }];
+      throw new Error('ruta inesperada ' + r);
+    } };
+    for (let i = 0; i < 3; i++) { let m = ''; try { await buscarSitio(c, 'MLA', { q: 'x' }); } catch (e) { m = e.message; } contiene(m, 'no le da a esta aplicación acceso'); }
+    if (llamadas !== 1) throw new Error('insistió con el buscador cerrado: ' + llamadas);
+    contiene(panoramaEnTexto('kit', await panoramaCatalogo(c, 'MLA', 'kit')), 'Kit de prueba', 'Kits (MLA77)', 'kit perro');
+    let otro = ''; try { await buscarSitio({ userId: 'caida', get: async () => { throw new MeliError(500, 'caído'); } }, 'MLA', {}); } catch (e) { otro = e.message; }
+    if (otro !== 'caído') throw new Error('tapó un error que no es bloqueo');
+    olvidarBloqueos();
+  });
+  await caso('catálogo: no estar compitiendo no es perder, y avisa si el precio ganador da pérdida', async () => {
+    const { evaluar } = await import('../src/auditoria.js'), b = { title: 'x', price: 100 };
+    const t = (o) => evaluar({ b, desc: '', ...o }).problemas.find((p) => p.codigo === 'pierde_catalogo')?.texto || '';
+    if (t({ ptw: { status: 'not_listed' } }) || t({ ptw: { status: 'listed' } }) || t({ ptw: { status: 'winning' } })) throw new Error('marcó como perdida una que no compite');
+    contiene(t({ ptw: { status: 'competing', price_to_win: 90 }, siGano: { ganancia: -5, margen: -5 } }), 'PERDÉS $ 5');
+    contiene(t({ ptw: { status: 'competing', price_to_win: 90 }, siGano: { ganancia: 20, margen: 22.2 } }), 'te quedan $ 20', '22.2%');
+    const viejo = ptwMLA111; ptwMLA111 = { status: 'not_listed', current_price: null, price_to_win: null, reason: ['item_not_opted_in'] };
+    try { contiene(await tool('ml_precio_catalogo').run({ item_id: 'MLA111' }), 'No está compitiendo'); } finally { ptwMLA111 = viejo; }
   });
   await caso('comisión: usa la categoría, el tipo y la campaña de cuotas de la publicación', async () => {
     const { comisionML } = await import('../src/negocio.js'), { MeliClient } = await import('../src/meli.js');

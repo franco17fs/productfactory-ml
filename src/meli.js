@@ -26,7 +26,7 @@ const DIR = process.env.MELI_CONFIG_DIR || path.join(os.homedir(), '.meli-seller
 const ARCHIVO = path.join(DIR, 'cuentas.json');
 
 export class MeliError extends Error {
-  constructor(status, mensaje) { super(mensaje); this.status = status; }
+  constructor(status, mensaje, causas) { super(mensaje); this.status = status; if (Array.isArray(causas) && causas.length) this.causas = causas; }
 }
 
 // ───────────────────────── Almacén local de cuentas ─────────────────────────
@@ -205,7 +205,7 @@ export class MeliClient {
       r = await hacer(await this.token());
     }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new MeliError(r.status, j.message || j.error || ('MercadoLibre respondió ' + r.status + ' en ' + ruta));
+    if (!r.ok) throw new MeliError(r.status, j.message || j.error || ('MercadoLibre respondió ' + r.status + ' en ' + ruta), j.cause);
     return j;
   }
 

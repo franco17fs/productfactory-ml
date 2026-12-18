@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { buscarSitio } from './buscador.js';
 
 const DIR = () => process.env.MELI_CONFIG_DIR || path.join(os.homedir(), '.meli-sellers-mcp');
 const ARCHIVO = () => path.join(DIR(), 'vigilancia.json');
@@ -46,7 +47,7 @@ const dinero = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFraction
 export async function tomarSnapshot(c, o, sitio) {
   if (o.tipo === 'vendedor') {
     const q = /^\d+$/.test(o.ref) ? { seller_id: o.ref } : { nickname: o.ref };
-    const r = await c.get(`/sites/${sitio}/search`, { ...q, limit: 50, sort: 'relevance' });
+    const r = await buscarSitio(c, sitio, { ...q, limit: 50, sort: 'relevance' });
     const items = {};
     for (const x of (r.results || []).slice(0, 50)) items[x.id] = { precio: x.price, titulo: x.title };
     return { total: r.paging?.total ?? Object.keys(items).length, items };
@@ -56,7 +57,7 @@ export async function tomarSnapshot(c, o, sitio) {
     return { precio: b.price, vendidos: b.sold_quantity ?? 0, estado: b.status, stock: b.available_quantity, titulo: b.title };
   }
   if (o.tipo === 'busqueda') {
-    const r = await c.get(`/sites/${sitio}/search`, { q: o.ref, limit: 10 });
+    const r = await buscarSitio(c, sitio, { q: o.ref, limit: 10 });
     const top = (r.results || []).map((x) => ({ id: x.id, precio: x.price, vendedor: x.seller?.nickname ?? String(x.seller?.id ?? '') }));
     return { top };
   }

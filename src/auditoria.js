@@ -8,6 +8,9 @@
 
 import { faltantes, preguntasRespondidas, quitarBloque } from './faq.js';
 import { revisarDescripcion } from './mejorador.js';
+import { buscarSitio } from './buscador.js';
+import { saberDe, skuDeItem } from './cerebro.js';
+import { comisionML, costoEnvioDe, rentabilidadDe } from './negocio.js';
 
 const DIAS = 86400000;
 export const SIN_TOCAR_DIAS = 60;       // publicación sin ningún cambio hace más de esto → desactualizada
@@ -25,7 +28,7 @@ function resolucion(p) {
 export async function precioMercado(c, sitio, titulo, miSellerId) {
   const q = String(titulo || '').replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean).slice(0, 6).join(' ');
   if (!q) return null;
-  const r = await c.get(`/sites/${sitio}/search`, { q, limit: 20 });
+  const r = await buscarSitio(c, sitio, { q, limit: 20 });
   const ajenos = (r.results || []).filter((x) => String(x.seller?.id ?? '') !== String(miSellerId));
   const med = mediana(ajenos.map((x) => x.price));
   return med ? { mediana: med, muestras: ajenos.length } : null;
@@ -37,11 +40,12 @@ export async function precioMercado(c, sitio, titulo, miSellerId) {
  * @param {object} o.b              el item de ML
  * @param {string|null} o.desc      descripción (plain_text)
  * @param {object|null} o.ptw       price_to_win (si es de catálogo)
+ * @param {object|null} o.siGano    { ganancia, margen } por unidad si bajás al precio ganador
  * @param {object|null} o.mercado   { mediana, muestras } de precioMercado
  * @param {number|null} o.precioSinCambiosDesde  timestamp desde el que el precio está igual (base de datos)
  * @returns {{ semaforo, problemas: {codigo, texto, grupo}[], precio, ultimaEdicion, diasSinTocar }}
  */
-export function evaluar({ b, desc, ptw = null, mercado = null, precioSinCambiosDesde = null, faq = null, ahora = Date.now() }) {
+export function evaluar({ b, desc, ptw = null, siGano = null, mercado = null, precioSinCambiosDesde = null, faq = null, ahora = Date.now() }) {
   const P = [];
   const add = (codigo, grupo, texto) => P.push({ codigo, grupo, texto });
   const titulo = b.title || '';
@@ -61,7 +65,7 @@ export function evaluar({ b, desc, ptw = null, mercado = null, precioSinCambiosD
   if (b.status && b.status !== 'active') add('no_activa', 'calidad', `está ${b.status}: no vende hasta reactivarla`);
   if (b.listing_type_id === 'free' || b.listing_type_id === 'bronze') add('tipo_bajo', 'calidad', `tipo ${b.listing_type_id}: casi sin exposición — pasala a Clásica o Premium`);
   if (!b.video_id) add('sin_video', 'calidad', 'sin video: las publicaciones con video convierten más — generá uno con la skill video-publicaciones-ml o ugc-ml');
-  if (ptw?.status && ptw.status !== 'winning') add('pierde_catalogo', 'calidad', `perdiendo el catálogo: ganás con ${ptw.price_to_win != null ? dinero(ptw.price_to_win) : 'mejor precio/envío'} (validar margen antes)`);
+  if (['competing', 'sharing_first_place'].includes(ptw?.status)) add('pierde_catalogo', 'calidad', `${ptw.status === 'competing' ? 'perdiendo el catálogo' : 'compartiendo el primer lugar del catálogo'}: ganás con ${ptw.price_to_win != null ? dinero(ptw.price_to_win) : 'mejor precio/envío'} (${siGano ? (siGano.ganancia > 0 ? `a ese precio te quedan ${dinero(siGano.ganancia)} por unidad, ${siGano.margen.toFixed(1)}%` : `⛔ a ese precio PERDÉS ${dinero(-siGano.ganancia)} por unidad: no te conviene`) : 'validar margen antes'})`);
 
   // ── ¿está actualizada? ──
   const editada = Date.parse(b.last_updated || b.date_created || '') || null;
@@ -99,11 +103,22 @@ export async function auditarItem(c, itemId, { sitio = 'MLA', sellerId, precioSi
   let desc = null; try { desc = (await c.get(`/items/${itemId}/description`)).plain_text; } catch {}
   let ptw = null;
   if (b.catalog_listing) { try { ptw = await c.get(`/items/${itemId}/price_to_win`, { version: 'v2' }); } catch {} }
+  let siGano = null;
+  if (ptw?.price_to_win && ['competing', 'sharing_first_place'].includes(ptw.status)) {
+    try {
+      const s = saberDe(itemId, skuDeItem(b), sellerId);
+      if (s.costo != null) {
+        const fee = await comisionML(c, sitio, ptw.price_to_win, b.listing_type_id, new Map(), b);
+        const envio = (await costoEnvioDe(c, sellerId, itemId)) ?? s.costo_envio ?? 0;
+        siGano = rentabilidadDe({ precio: ptw.price_to_win, pct: fee.pct, fijo: fee.fijo, costo: s.costo, impuestos_pct: s.impuestos_pct ?? 0, envio });
+      }
+    } catch {}
+  }
   let mercado = null;
   if (conMercado) { try { mercado = await precioMercado(c, sitio, b.title, sellerId); } catch {} }
   let faq = null;
   if (conPreguntas) { try { faq = faltantes(await preguntasRespondidas(c, itemId, { maximo: 100 }), desc || ''); } catch {} }
-  return { id: itemId, titulo: b.title || itemId, faq, ...evaluar({ b, desc, ptw, mercado, precioSinCambiosDesde, faq }) };
+  return { id: itemId, titulo: b.title || itemId, faq, ...evaluar({ b, desc, ptw, siGano, mercado, precioSinCambiosDesde, faq }) };
 }
 
 /** Todos los item_id de un estado (paginado, hasta `maximo`). */

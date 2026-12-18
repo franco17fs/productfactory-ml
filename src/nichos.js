@@ -9,6 +9,8 @@
 //   · ¿cierran los números?: precio de mercado contra TU costo (comisión real de ML, impuestos)
 // Todo sale de la API; lo que ML no informa (ventas exactas de terceros) se dice "estimado" o no se dice.
 
+import { buscarSitio } from './buscador.js';
+
 const DIA = 86400000, MES = 30 * DIA;
 const sinAcentos = (x) => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const mediana = (xs) => { const a = xs.filter((n) => Number.isFinite(n)).sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : null; };
@@ -34,7 +36,7 @@ export async function muestraDeMercado(c, sitio, { q, categoria, muestra = 100 }
   const tope = Math.min(Math.max(20, Math.round(muestra)), 300);
   const vistos = new Map(); let total = 0;
   for (let offset = 0; offset < tope; offset += 50) {
-    const r = await c.get(`/sites/${sitio}/search`, { ...(q ? { q } : {}), ...(categoria ? { category: categoria } : {}), limit: Math.min(50, tope - offset), offset });
+    const r = await buscarSitio(c, sitio, { ...(q ? { q } : {}), ...(categoria ? { category: categoria } : {}), limit: Math.min(50, tope - offset), offset });
     total = r.paging?.total ?? total;
     const lote = r.results || [];
     for (const x of lote) if (x?.id && !vistos.has(x.id)) vistos.set(x.id, x);

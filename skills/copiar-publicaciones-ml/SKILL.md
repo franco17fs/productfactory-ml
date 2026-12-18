@@ -33,7 +33,7 @@ repo o el premium con CRM). Si no están, indicá instalarlo según el README y 
    cerebro, mostrarlo en el borrador ("costo $ 8.000, del SKU TER-1L") y usarlo.
    Si no tiene, preguntar el costo en el mismo borrador (una sola pregunta).
 4. Confirmación explícita del usuario con el borrador a la vista.
-5. Crear con `ml_crear_publicacion` (caso 1: `copiar_de` + overrides;
+5. Crear con `ml_crear_publicacion`: primero sin `confirmar` (vista previa, no publica) y, con el OK del vendedor, la misma llamada con `confirmar=true` (caso 1: `copiar_de` + overrides;
    caso 2: campos nuevos + `imagenes` del usuario; `sku` si lo tiene, y `costo` si
    el SKU no tenía). Si la herramienta responde pidiendo el costo, preguntarlo y
    volver a llamar con `costo=…` (o `sin_costo=true` si no lo quiere dar). Devolver el link.

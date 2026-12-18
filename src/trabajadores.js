@@ -23,6 +23,7 @@ import { stockDias, preguntasPendientes, mensajesSinLeer, reclamosAbiertos, repu
 import { rentabilidadDe, comisionML, adsDeItem, ordenesPagas, ventasPorItem, campanias, enviosRecientes, resumenContable, inicioDeMes, nombreMes, costoEnvioDe, ventasDiarias, adsDelDia, diaLocal } from './negocio.js';
 import { leerVigilancia, claveDe, tomarSnapshot, compararSnapshots } from './vigilancia.js';
 import * as base from './db.js';
+import { buscarSitio } from './buscador.js';
 
 const DIR = () => process.env.MELI_CONFIG_DIR || path.join(os.homedir(), '.meli-sellers-mcp');
 const ARCHIVO = () => path.join(DIR(), 'trabajadores.json');
@@ -353,7 +354,7 @@ const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
 async function precioMio(c, item) { return (await c.get(`/items/${item}`)).price; }
 
 async function buscarTop(c, sitio, q, n = 50) {
-  const r = await c.get(`/sites/${sitio}/search`, { q, limit: n });
+  const r = await buscarSitio(c, sitio, { q, limit: n });
   return (r.results || []).map((x, i) => ({ pos: i + 1, id: x.id, precio: x.price, titulo: x.title, vendedor: x.seller?.nickname ?? String(x.seller?.id ?? '?') }));
 }
 
