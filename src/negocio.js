@@ -140,10 +140,35 @@ export async function enviosRecientes(c, sellerId, dias = 7, { maximo = 60 } = {
   return out;
 }
 
+// Lo que ML le cobró al vendedor por cada envío. En memoria, para no volver a pedir los ya leídos
+// (los de menos de 3 días pueden cambiar: esos se releen).
+const costosEnvio = new Map();
+/** Map envío -> costo a cargo del vendedor. Los que ML no informa quedan afuera. */
+export async function costosDeEnvio(c, ordenes) {
+  const porEnvio = new Map(); // un carrito comparte envío entre varias órdenes: se cuenta una vez
+  for (const o of ordenes) if (o.shipping?.id) porEnvio.set(String(o.shipping.id), Math.max(porEnvio.get(String(o.shipping.id)) || 0, Date.parse(o.date_created) || 0));
+  const out = new Map(), cola = [...porEnvio];
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    while (cola.length) {
+      const [id, fecha] = cola.pop();
+      if (costosEnvio.has(id)) { out.set(id, costosEnvio.get(id)); continue; }
+      try {
+        const r = await c.get(`/shipments/${id}/costs`);
+        if (!Array.isArray(r.senders)) continue;
+        const costo = r.senders.reduce((s, x) => s + Number(x.cost || 0), 0);
+        out.set(id, costo);
+        if (Date.now() - fecha > 3 * DIA) costosEnvio.set(id, costo);
+      } catch {}
+    }
+  }));
+  return out;
+}
+
 // ───────────────────────────── Contabilidad ─────────────────────────────
 /**
  * Resultado de un período: facturación − comisiones de ML − publicidad − impuestos − costo de
- * mercadería (solo de lo que tiene costo cargado en el cerebro) − envíos a cargo (si están cargados).
+ * mercadería (solo de lo que tiene costo cargado en el cerebro) − envíos a cargo (lo que cobró ML;
+ * si no lo informa, el costo_envio del cerebro).
  */
 export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { conAds = true } = {}) {
   const ordenes = await ordenesPagas(c, sellerId, desde, hasta, { maximo: 1000 });
@@ -156,7 +181,18 @@ export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { 
     if (x.comisionReal && x.comision) comisiones += x.comision; else { comisiones += x.plata * 0.14; comisionEstimada = true; }
     const sabido = x.id ? saberDe(x.id, x.sku) : negocio;
     if (sabido.costo != null) costoMercaderia += sabido.costo * x.u; else { uSinCosto += x.u; sinCosto.push(x.titulo); }
-    if (sabido.costo_envio != null) envios += sabido.costo_envio * x.u;
+  }
+  const cobrados = await costosDeEnvio(c, ordenes);
+  let enviosSinDato = 0;
+  for (const v of cobrados.values()) envios += v;
+  for (const o of ordenes) {
+    if (o.shipping?.id && cobrados.has(String(o.shipping.id))) continue;
+    let falta = !!o.shipping?.id;
+    for (const it of o.order_items || []) {
+      const manual = (it.item?.id ? saberDe(it.item.id, skuDeOrden(it)) : negocio).costo_envio;
+      if (manual != null) { envios += manual * (it.quantity ?? 1); falta = false; }
+    }
+    if (falta) enviosSinDato++;
   }
   // La cuota fija (monotributo) va entera en un mes calendario, aunque esté en curso; en otros períodos, prorrateada
   const { pct: impuestosPct, fijo: cuota } = fiscalDe(sellerId);
@@ -173,8 +209,8 @@ export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { 
   const neto = bruto - comisiones - (ads ?? 0) - (impuestos ?? 0) - costoMercaderia - envios;
   const cobertura = unidades ? (unidades - uSinCosto) / unidades : 1;
   return {
-    desde, hasta, ordenes: ordenes.length, unidades, bruto, comisiones, comisionEstimada, ads, impuestos, impuestosPct, impuestosDetalle, costoMercaderia, envios, neto,
-    margen: bruto ? (neto / bruto) * 100 : 0, cobertura, sinCosto: [...new Set(sinCosto)].slice(0, 10), parcial: cobertura < 1 || impuestosPct == null,
+    desde, hasta, ordenes: ordenes.length, unidades, bruto, comisiones, comisionEstimada, ads, impuestos, impuestosPct, impuestosDetalle, costoMercaderia, envios, enviosSinDato, neto,
+    margen: bruto ? (neto / bruto) * 100 : 0, cobertura, sinCosto: [...new Set(sinCosto)].slice(0, 10), parcial: cobertura < 1 || impuestosPct == null || enviosSinDato > 0,
     top: items.slice(0, 5).map((x) => ({ titulo: x.titulo, u: x.u, plata: x.plata })),
   };
 }

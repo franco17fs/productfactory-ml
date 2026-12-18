@@ -1182,6 +1182,24 @@ async function pruebas() {
     contiene(await T.run({ accion: 'resultados', trabajador: 'Carmen' }), 'Contadora', 'Facturación', '− Comisiones de MercadoLibre', '= Resultado neto', 'Mes anterior');
     void r;
   });
+  await caso('números del mes: resta lo que ML cobró de envío, una vez por carrito, y avisa lo que no informa', async () => {
+    const neg = await import('../src/negocio.js');
+    const viejo = new Date(Date.now() - 10 * 86400000).toISOString(), hoy = new Date().toISOString();
+    const orden = (id, ship, fecha) => ({ id, date_created: fecha, shipping: { id: ship }, order_items: [{ item: { id: 'MLA-ENV', title: 'X' }, quantity: 1, unit_price: 1000, sale_fee: 100 }] });
+    const pedidos = [], costos = { 9001: 500, 9002: 0, 9003: 70 };
+    const c = { get: async (r) => {
+      if (r === '/orders/search') return { results: [orden(1, 9001, viejo), orden(2, 9001, viejo), orden(3, 9002, viejo), orden(4, 9003, hoy), orden(5, 9004, viejo)], paging: { total: 5 } };
+      const id = r.match(/^\/shipments\/(\d+)\/costs$/)?.[1]; if (!id) return {};
+      pedidos.push(id); if (costos[id] == null) throw new Error('404');
+      return { senders: [{ cost: costos[id] }] };
+    } };
+    const r = await neg.resumenContable(c, 555, Date.now() - 20 * 86400000, Date.now(), { conAds: false });
+    if (r.envios !== 570) throw new Error('envíos mal sumados: ' + r.envios);
+    if (r.enviosSinDato !== 1 || !r.parcial) throw new Error('no avisó el envío sin dato');
+    pedidos.length = 0;
+    await neg.resumenContable(c, 555, Date.now() - 20 * 86400000, Date.now(), { conAds: false });
+    if (pedidos.sort().join() !== '9003,9004') throw new Error('releyó envíos viejos o no releyó el reciente: ' + pedidos);
+  });
   await caso('impuestos por cuenta: cuota fija mensual de una tienda, sin tocar el % de las otras', async () => {
     const cer = await import('../src/cerebro.js'), neg = await import('../src/negocio.js'), fsp = await import('node:fs');
     const antes = fsp.readFileSync(cer.RUTA_CEREBRO, 'utf8');

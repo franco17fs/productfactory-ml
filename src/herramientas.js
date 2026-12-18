@@ -949,7 +949,7 @@ export const TOOLS = [
         `| − Costo de mercadería | −${d(r.costoMercaderia)} |`,
         `| − Envíos a cargo | −${d(r.envios)} |`,
         `| **= Resultado neto** | **${d(r.neto)}** (${r.margen.toFixed(1)}%) |`, '',
-        r.parcial ? `⚠️ **Resultado parcial.** ${r.cobertura < 1 ? `${Math.round((1 - r.cobertura) * 100)}% de las unidades vendidas no tienen costo cargado (${r.sinCosto.slice(0, 5).join(', ')}${r.sinCosto.length > 5 ? '…' : ''}). ` : ''}${r.impuestosPct == null ? 'Falta tu % de impuestos. ' : ''}Cargalos una vez con ml_cerebro y el neto queda exacto.` : '✅ Todos los costos e impuestos cargados: el neto es completo.',
+        r.parcial ? `⚠️ **Resultado parcial.** ${r.cobertura < 1 ? `${Math.round((1 - r.cobertura) * 100)}% de las unidades vendidas no tienen costo cargado (${r.sinCosto.slice(0, 5).join(', ')}${r.sinCosto.length > 5 ? '…' : ''}). ` : ''}${r.impuestosPct == null ? 'Falta tu % de impuestos. ' : ''}${r.enviosSinDato ? `ML no informó el costo de envío de ${r.enviosSinDato} venta(s). ` : ''}Cargalos una vez con ml_cerebro y el neto queda exacto.` : '✅ Todos los costos e impuestos cargados: el neto es completo.',
         r.top.length ? `\n**Lo que más vendiste:** ${r.top.map((x) => `${x.titulo} (${x.u} u.)`).join(' · ')}` : '',
         '\n_Es un resultado de gestión para decidir, no reemplaza la contabilidad formal: pasáselo a tu contador._'].join('\n');
     },
