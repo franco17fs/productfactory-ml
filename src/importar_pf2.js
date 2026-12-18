@@ -92,8 +92,8 @@ export function leerPF2(ruta, opciones = {}) {
     for (const [crudo, e] of ultima) {
       const { sku, motivo } = skuCanonico(crudo);
       if (!sku) continue;
-      const costo = costoUnitario(e, opciones);
-      const reg = { sku, crudo, motivo, costo, entrada: e };
+      const costo = costoUnitario(e, { regimen: 'monotributo', ...opciones }), costoRi = costoUnitario(e, { regimen: 'responsable_inscripto' });
+      const reg = { sku, crudo, motivo, costo, costoRi, entrada: e };
       const previo = costos.get(sku);
       if (!previo) { costos.set(sku, reg); continue; }
       const ganaNuevo = !motivo && previo.motivo;
@@ -110,15 +110,19 @@ export function leerPF2(ruta, opciones = {}) {
 // ───────────── Vista previa y aplicación ─────────────
 export function compararConCerebro(pf2, cerebro = leerCerebro()) {
   const skus = cerebro.skus || {};
-  const nuevos = [], distintos = [], iguales = [];
+  const nuevos = [], distintos = [], iguales = [], protegidos = [], completar = []; // completar: mismo costo pagado, falta o cambió el costo sin IVA
   for (const x of [...pf2.costos.values()].sort((a, b) => a.sku.localeCompare(b.sku))) {
     if (x.costo == null) continue;
-    const actual = Object.prototype.hasOwnProperty.call(skus, x.sku) ? skus[x.sku]?.costo : null;
-    if (actual == null) nuevos.push(x);
-    else if (Math.abs(Number(actual) - x.costo) >= 0.01) distintos.push({ ...x, antes: Number(actual) });
+    const s = Object.prototype.hasOwnProperty.call(skus, x.sku) ? skus[x.sku] : null, actual = s?.costo ?? null;
+    const cambia = actual == null || Math.abs(Number(actual) - x.costo) >= 0.01;
+    // Corregido a mano con una planilla después de la carga del PF2: el PF2 no lo pisa
+    if (actual != null && cambia && s.de === 'planilla' && !(Date.parse(x.entrada.recorded_at) > s.actualizado)) protegidos.push({ ...x, antes: Number(actual) });
+    else if (actual == null) nuevos.push(x);
+    else if (cambia) distintos.push({ ...x, antes: Number(actual) });
+    else if (s.costo_ri == null || Math.abs(Number(s.costo_ri) - x.costoRi) >= 0.01) completar.push(x);
     else iguales.push(x);
   }
-  return { nuevos, distintos, iguales, sinCosto: pf2.sinCosto };
+  return { nuevos, distintos, iguales, protegidos, completar, sinCosto: pf2.sinCosto };
 }
 
 /** Copia cerebro.json antes de escribir. Devuelve la ruta del respaldo (o null si todavía no había cerebro). */
@@ -131,15 +135,16 @@ export function respaldarCerebro() {
 }
 
 /** Escribe en el cerebro los SKU nuevos y los de costo distinto. Hace el respaldo antes. */
-export function aplicarAlCerebro(cmp, { regimen = 'responsable_inscripto' } = {}) {
+export function aplicarAlCerebro(cmp) {
   const respaldo = respaldarCerebro();
   const d = leerCerebro();
   d.skus = d.skus || {};
   const ahora = Date.now();
+  for (const x of cmp.completar) d.skus[x.sku] = { ...d.skus[x.sku], costo_ri: x.costoRi };
   for (const x of [...cmp.nuevos, ...cmp.distintos]) {
-    d.skus[x.sku] = { ...(d.skus[x.sku] || {}), costo: x.costo, de: 'PF2', actualizado: ahora,
-      pf2: { sku_original: x.crudo, regimen, costo_compra: x.entrada.purchase_cost, comprobante: x.entrada.invoice ?? null, registrado: x.entrada.recorded_at ?? null } };
+    d.skus[x.sku] = { ...(d.skus[x.sku] || {}), costo: x.costo, costo_ri: x.costoRi, de: 'PF2', actualizado: ahora,
+      pf2: { sku_original: x.crudo, costo_compra: x.entrada.purchase_cost, comprobante: x.entrada.invoice ?? null, registrado: x.entrada.recorded_at ?? null } };
   }
   guardarCerebro(d);
-  return { respaldo, escritos: cmp.nuevos.length + cmp.distintos.length };
+  return { respaldo, escritos: cmp.nuevos.length + cmp.distintos.length + cmp.completar.length };
 }

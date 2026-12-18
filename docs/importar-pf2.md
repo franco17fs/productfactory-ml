@@ -23,7 +23,9 @@ El PF2 guarda **el precio de compra tal como lo factura el proveedor** y cada cu
 - **Monotributo (Morfea)**: lo pagado. En Factura A + IVA suma el IVA solo si la cuenta lo tiene activado (Morfea hoy no, por decisión del dueño).
 - Kits con `parts`: cada parte con su comprobante y su tratamiento, más `other_costs`.
 
-El cerebro guarda **un** costo por SKU, así que la herramienta calcula ese costo con el régimen elegido: `regimen=responsable_inscripto` (default, Nuvela: costo **sin IVA**) o `regimen=monotributo` (con `sumar_iva_compra=true` si se quiere sumar el IVA de las compras + IVA).
+El cerebro guarda **los dos** por SKU: `costo` (lo pagado, para monotributo; con `sumar_iva_compra=true` suma el IVA de las compras + IVA) y `costo_ri` (sin el IVA recuperable, para responsable inscripto). Cada cuenta usa el que corresponde a su régimen, que se carga una vez con `ml_cerebro guardar cuenta=<user_id> regimen=…`. Si falta `costo_ri` se usa lo pagado y los números del mes lo avisan.
+
+Los SKU corregidos después con una planilla (`de: "planilla"`) no se pisan, salvo que el PF2 tenga un registro más nuevo.
 
 ## SKU canónico
 
@@ -34,7 +36,7 @@ Antes de comparar, cada SKU del PF2 se lleva al canónico, con las mismas reglas
 - Los combos usan `KIT-`: `COMBO-X` pasa a `KIT-X`.
 - Si dos SKU del PF2 caen en el mismo canónico (por ejemplo `COMBO-NEB-POWERBANK` y `KIT-NEB-POWERBANK`), queda el que ya era canónico y la vista previa lo avisa.
 
-En el cerebro se anota el SKU original del PF2 (`skus[SKU].pf2.sku_original`), el régimen, el costo de compra, el comprobante y la fecha del registro. `de` queda en `"PF2"`.
+En el cerebro se anota el SKU original del PF2 (`skus[SKU].pf2.sku_original`), el costo de compra, el comprobante y la fecha del registro. `de` queda en `"PF2"`.
 
 ## Cómo se usa
 

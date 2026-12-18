@@ -49,7 +49,7 @@ export function vincularSku(itemId, sku) {
   if (!p && !s) return k; // nada que recordar todavía: no ensuciamos el cerebro
   const q = (d.productos[itemId] = d.productos[itemId] || {});
   q.sku = k;
-  if (q.costo != null && s?.costo == null) d.skus[k] = { costo: q.costo, de: itemId, actualizado: Date.now() };
+  if (q.costo != null && s?.costo == null) d.skus[k] = { ...(s || {}), costo: q.costo, de: itemId, actualizado: Date.now() };
   guardarCerebro(d);
   return k;
 }
@@ -67,12 +67,17 @@ export function saberDe(itemId, sku, cuenta) {
   const d = leerCerebro();
   const p = (itemId && Object.prototype.hasOwnProperty.call(d.productos || {}, itemId) ? d.productos[itemId] : null) || {};
   const k = normalizarSku(sku) || p.sku || null;
-  const s = deSku(d, k);
+  const s = deSku(d, k), regimen = fiscalDe(cuenta, d).regimen, delSku = costoSegun(s, regimen);
   const r = { ...p, impuestos_pct: p.impuestos_pct ?? fiscalDe(cuenta, d).pct ?? undefined, costo_envio: p.costo_envio ?? d.negocio?.costo_envio };
   if (k) r.sku = k;
-  if (s?.costo != null) { r.costo = s.costo; if (p.costo == null || s.de !== itemId) r.costoDelSku = { sku: k, de: s.de }; }
+  if (delSku != null) { r.costo = delSku; if (regimen === RI && s.costo_ri == null) r.sinDatoIva = true; if (p.costo == null || s.de !== itemId) r.costoDelSku = { sku: k, de: s.de }; }
   return r;
 }
+
+// Costo según el régimen: `costo` es lo pagado (monotributo) y `costo_ri` lo mismo sin el IVA que un
+// responsable inscripto recupera. Sin costo_ri se usa lo pagado (saberDe lo marca con sinDatoIva).
+const RI = 'responsable_inscripto';
+const costoSegun = (s, regimen) => (regimen === RI ? s?.costo_ri ?? s?.costo : s?.costo) ?? null;
 
 // Impuestos de una cuenta: cada tienda puede tener su régimen (una monotributo, otra responsable inscripto).
 // pct = % sobre la venta; fijo = monto por mes (cuota de monotributo). Con fijo y sin % propio, el % es 0:
@@ -81,7 +86,7 @@ export function fiscalDe(cuenta, d = leerCerebro()) {
   const k = String(cuenta ?? '');
   const c = (/^\d+$/.test(k) && d.cuentas?.[k]) || {};
   const fijo = c.impuesto_fijo_mensual ?? null;
-  return { fijo, pct: c.impuestos_pct ?? (fijo != null ? 0 : d.negocio?.impuestos_pct ?? null) };
+  return { regimen: c.regimen ?? null, fijo, pct: c.impuestos_pct ?? (fijo != null ? 0 : d.negocio?.impuestos_pct ?? null) };
 }
 export function aprenderFiscal(cuenta, datos) {
   const k = String(cuenta ?? '');
@@ -89,17 +94,18 @@ export function aprenderFiscal(cuenta, datos) {
   const d = leerCerebro();
   d.cuentas = d.cuentas || {};
   const c = (d.cuentas[k] = d.cuentas[k] || {});
-  for (const campo of ['impuestos_pct', 'impuesto_fijo_mensual']) if (datos[campo] != null) c[campo] = datos[campo];
+  for (const campo of ['impuestos_pct', 'impuesto_fijo_mensual', 'regimen']) if (datos[campo] != null) c[campo] = datos[campo];
   c.actualizado = Date.now();
   guardarCerebro(d);
 }
 
-/** Costo guardado para un SKU (o null). */
-export function costoDeSku(sku) { const s = deSku(leerCerebro(), normalizarSku(sku)); return s?.costo ?? null; }
+/** Costo guardado para un SKU (o null), según el régimen de la cuenta si se indica. */
+export function costoDeSku(sku, cuenta) { const d = leerCerebro(); return costoSegun(deSku(d, normalizarSku(sku)), fiscalDe(cuenta, d).regimen); }
 
 // Aprender sin pisar: solo escribe los campos que vienen con valor.
 // Si la publicación tiene SKU, el costo se guarda en el SKU: vale para todas sus publicaciones.
-export function aprender(itemId, datos, { sku } = {}) {
+// Desde una cuenta responsable inscripto, el costo es sin IVA: no toca lo pagado, que usa la otra cuenta.
+export function aprender(itemId, datos, { sku, cuenta } = {}) {
   const d = leerCerebro();
   d.productos = d.productos || {}; d.skus = d.skus || {};
   if (itemId) {
@@ -109,7 +115,10 @@ export function aprender(itemId, datos, { sku } = {}) {
     for (const [kk, v] of Object.entries(datos)) {
       if (v === undefined || v === null) continue;
       if (kk === 'nota') { (p.notas = p.notas || []).push({ t: Date.now(), texto: String(v) }); }
-      else if (kk === 'costo' && k) { d.skus[k] = { costo: v, de: itemId, actualizado: Date.now() }; delete p.costo; }
+      else if (kk === 'costo' && k) {
+        d.skus[k] = fiscalDe(cuenta, d).regimen === RI ? { ...(deSku(d, k) || {}), costo_ri: v, de: itemId, actualizado: Date.now() } : { costo: v, de: itemId, actualizado: Date.now() };
+        delete p.costo;
+      }
       else p[kk] = v;
     }
     p.actualizado = Date.now();

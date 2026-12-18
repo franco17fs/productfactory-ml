@@ -10,7 +10,7 @@ import { muestraDeMercado, pulsoDeVisitas, analizarNicho, senal } from './nichos
 import { revisarDescripcion, material, estadoVideo, traerClips as traerClipsML, preguntasRecientes, auditarPreguntas, armarMejorada, respaldar, fotosDe, FAQ_MAXIMO, DIAS_PREGUNTAS } from './mejorador.js';
 import { generarTablero, abrirEnNavegador } from './tablero.js';
 import { pathToFileURL } from 'node:url';
-import { resumenContable, enviosRecientes, inicioDeMes, nombreMes, comisionML, rentabilidadDe } from './negocio.js';
+import { resumenContable, enviosRecientes, inicioDeMes, nombreMes, comisionML, rentabilidadDe, costoEnvioDe } from './negocio.js';
 import { fechasComerciales, cronogramaML, estadoDecision, diasHasta, tipoLegible, ICONO_DECISION } from './agenda.js';
 import { faltantes, agrupar, preguntasRespondidas, armarDescripcion, quitarBloque as quitarBloqueFAQ, INICIO as FAQ_INICIO } from './faq.js';
 import { estadoDB, leerMediciones, precioSinCambiosDesde, backupDB, RETENCION_DIAS, NODE_MINIMO } from './db.js';
@@ -490,9 +490,9 @@ export const TOOLS = [
       }
       // 💰 Costo por SKU: el mismo producto en otra publicación ya nos dice cuánto cuesta
       const sku = normalizarSku(skuCasa) || normalizarSku(args.sku) || skuDeItem(o);
-      const costoSku = sku ? costoDeSku(sku) : null;
+      const costoSku = sku ? costoDeSku(sku, c.cuenta().user_id) : null;
       if (args.costo == null && costoSku == null && !args.sin_costo) {
-        return `✋ Antes de publicar: **¿cuánto te cuesta este producto?** (lo que te sale a vos, con IVA si corresponde)\n\n${sku ? `El SKU **${sku}** todavía no tiene costo cargado. Lo guardo en el SKU y lo van a usar todas las publicaciones con ese SKU, así no te lo vuelvo a preguntar.` : 'La publicación no tiene SKU: pasame también el SKU si querés que el costo se comparta con otras publicaciones del mismo producto.'}\n\nDecime el costo y la publico (o decime "publicala sin costo").`;
+        return `✋ Antes de publicar: **¿cuánto te cuesta este producto?** (${fiscalDe(c.cuenta().user_id).regimen === 'responsable_inscripto' ? 'sin el IVA de la compra, porque esta cuenta es responsable inscripto' : 'lo que te sale a vos, con IVA si corresponde'})\n\n${sku ? `El SKU **${sku}** todavía no tiene costo cargado. Lo guardo en el SKU y lo van a usar todas las publicaciones con ese SKU, así no te lo vuelvo a preguntar.` : 'La publicación no tiene SKU: pasame también el SKU si querés que el costo se comparta con otras publicaciones del mismo producto.'}\n\nDecime el costo y la publico (o decime "publicala sin costo").`;
       }
       if (cuerpo.currency_id == null) cuerpo.currency_id = 'ARS';
       if (cuerpo.condition == null) cuerpo.condition = 'new';
@@ -525,7 +525,7 @@ export const TOOLS = [
       let lineaCosto = '';
       if (nuevo.id) {
         if (args.costo != null) {
-          aprender(nuevo.id, { costo: args.costo }, { sku });
+          aprender(nuevo.id, { costo: args.costo }, { sku, cuenta: c.cuenta().user_id });
           lineaCosto = sku ? (costoSku != null && costoSku !== args.costo ? `💰 Costo del SKU **${sku}** actualizado de ${money(costoSku)} a ${money(args.costo)}: vale para todas sus publicaciones.` : `💰 Costo ${money(args.costo)} guardado en el SKU **${sku}**: vale para todas sus publicaciones.`) : `💰 Costo ${money(args.costo)} guardado para esta publicación.`;
         } else if (costoSku != null) {
           vincularSku(nuevo.id, sku);
@@ -575,7 +575,7 @@ export const TOOLS = [
       const sitio = args.sitio || (await c.get('/users/me')).site_id || 'MLA';
       const r = await c.get(`/sites/${sitio}/listing_prices`, { price: args.precio, category_id: args.categoria });
       const filas = (Array.isArray(r) ? r : []).map((t) => `- **${t.listing_type_name ?? t.listing_type_id}**: comisión ${money(t.sale_fee_amount)} (${t.sale_fee_details?.percentage_fee ?? '—'}% + fijo ${money(t.sale_fee_details?.fixed_fee ?? 0)})`);
-      return `## Costo de vender a ${money(args.precio)} en ${sitio}\n` + (filas.join('\n') || 'Sin datos para ese precio.');
+      return `## Costo de vender a ${money(args.precio)} en ${sitio}\n` + (filas.join('\n') || 'Sin datos para ese precio.') + (args.categoria ? '' : '\n\n⚠️ Sin categoría es una tarifa genérica: la real suele ser más alta. Pasame la categoría (o usá ml_rentabilidad con la publicación).');
     },
   },
   {
@@ -666,7 +666,7 @@ export const TOOLS = [
       if (!/^M[A-Z]{2}\d+$/.test(id)) return 'item_id inválido: tiene que ser como MLA123456789.';
       const { c, b, tienda, propia } = await tiendaDelItem(args, id);
       let desc = ''; try { desc = (await c.get(`/items/${id}/description`)).plain_text || ''; } catch {}
-      const sku = skuDeItem(b), sabido = saberDe(id, sku);
+      const sku = skuDeItem(b), sabido = saberDe(id, sku, propia ? b.seller_id : undefined);
       const [video, preguntas, imagenes, gemelas] = await Promise.all([
         estadoVideo(c, b), preguntasRecientes(c, id).catch(() => []), args.fotos === false ? [] : fotosDe(b), sku && propia ? mismoSkuEnTiendas(sku, id).catch(() => []) : []]);
       const rev = revisarDescripcion(quitarBloqueFAQ(desc), b.title);
@@ -949,7 +949,7 @@ export const TOOLS = [
         `| − Costo de mercadería | −${d(r.costoMercaderia)} |`,
         `| − Envíos a cargo | −${d(r.envios)} |`,
         `| **= Resultado neto** | **${d(r.neto)}** (${r.margen.toFixed(1)}%) |`, '',
-        r.parcial ? `⚠️ **Resultado parcial.** ${r.cobertura < 1 ? `${Math.round((1 - r.cobertura) * 100)}% de las unidades vendidas no tienen costo cargado (${r.sinCosto.slice(0, 5).join(', ')}${r.sinCosto.length > 5 ? '…' : ''}). ` : ''}${r.impuestosPct == null ? 'Falta tu % de impuestos. ' : ''}${r.enviosSinDato ? `ML no informó el costo de envío de ${r.enviosSinDato} venta(s). ` : ''}Cargalos una vez con ml_cerebro y el neto queda exacto.` : '✅ Todos los costos e impuestos cargados: el neto es completo.',
+        r.parcial || r.sinDatoIva.length ? `⚠️ **Resultado parcial.** ${r.cobertura < 1 ? `${Math.round((1 - r.cobertura) * 100)}% de las unidades vendidas no tienen costo cargado (${r.sinCosto.slice(0, 5).join(', ')}${r.sinCosto.length > 5 ? '…' : ''}). ` : ''}${r.impuestosPct == null ? 'Falta tu % de impuestos. ' : ''}${r.enviosSinDato ? `ML no informó el costo de envío de ${r.enviosSinDato} venta(s). ` : ''}${r.sinDatoIva.length ? `Sin saber si la compra tuvo Factura A (uso lo pagado): ${r.sinDatoIva.slice(0, 5).join(', ')}${r.sinDatoIva.length > 5 ? '…' : ''}. ` : ''}Cargalos una vez con ml_cerebro y el neto queda exacto.` : '✅ Todos los costos e impuestos cargados: el neto es completo.',
         r.top.length ? `\n**Lo que más vendiste:** ${r.top.map((x) => `${x.titulo} (${x.u} u.)`).join(' · ')}` : '',
         '\n_Es un resultado de gestión para decidir, no reemplaza la contabilidad formal: pasáselo a tu contador._'].join('\n');
     },
@@ -1086,7 +1086,8 @@ export const TOOLS = [
       costo: z.number().min(0).optional().describe('Costo del producto'),
       impuestos_pct: z.number().min(0).max(60).optional().describe('% de impuestos sobre la venta. Con `cuenta` y sin item_id vale solo para esa cuenta'),
       impuesto_fijo_mensual: z.number().min(0).optional().describe('Impuesto fijo por mes en $, ej. la cuota del monotributo. Es de una cuenta (`cuenta`, o la predeterminada), no de un producto; si no hay impuestos_pct de esa cuenta, su % queda en 0'),
-      costo_envio: z.number().min(0).optional().describe('Costo de envío por unidad a cargo del vendedor'),
+      regimen: z.enum(['monotributo', 'responsable_inscripto']).optional().describe('Régimen fiscal de una cuenta (`cuenta`, o la predeterminada). Monotributo usa el costo pagado; responsable inscripto, el costo sin el IVA de la compra'),
+      costo_envio: z.number().min(0).optional().describe('Costo de envío por unidad a cargo del vendedor (solo se usa si ML no informa el real)'),
       medidas: z.string().optional().describe('Medidas reales, ej "27 cm alto, 8,5 cm diámetro, 480 g"'),
       incluye: z.string().optional().describe('Qué incluye el paquete, separado por comas'),
       nota: z.string().optional().describe('Cualquier cosa que el vendedor quiera que Claude recuerde de este producto o del negocio'),
@@ -1097,14 +1098,14 @@ export const TOOLS = [
         const { accion, item_id, ...datos } = args;
         if (!Object.values(datos).some((v) => v !== undefined)) return 'Decime qué guardar: costo, impuestos_pct, costo_envio, medidas, incluye o una nota.';
         delete datos.cuenta;
-        if (datos.impuesto_fijo_mensual != null && item_id) return 'impuesto_fijo_mensual es de la cuenta, no de un producto: guardalo sin item_id.';
+        if ((datos.impuesto_fijo_mensual != null || datos.regimen != null) && item_id) return 'impuesto_fijo_mensual y regimen son de la cuenta, no de un producto: guardalos sin item_id.';
         // Impuestos de una cuenta puntual: no se mezclan con los de las otras tiendas
-        if (!item_id && (datos.impuesto_fijo_mensual != null || (args.cuenta && datos.impuestos_pct != null))) {
+        if (!item_id && (datos.impuesto_fijo_mensual != null || datos.regimen != null || (args.cuenta && datos.impuestos_pct != null))) {
           const cta = cliente(args).cuenta();
           aprenderFiscal(cta.user_id, datos);
-          delete datos.impuesto_fijo_mensual; delete datos.impuestos_pct;
+          delete datos.impuesto_fijo_mensual; delete datos.impuestos_pct; delete datos.regimen;
           const f = fiscalDe(cta.user_id);
-          const linea = `🧠 Impuestos de **${cta.nickname}** guardados: ${f.pct ?? 0}% sobre la venta${f.fijo != null ? ` + ${money(f.fijo)} fijos por mes` : ''}. Valen solo para esa cuenta.`;
+          const linea = `🧠 Impuestos de **${cta.nickname}** guardados: ${f.regimen ? f.regimen.replace('_', ' ') + ', ' : ''}${f.pct == null ? '% sobre la venta sin cargar' : f.pct + '% sobre la venta'}${f.fijo != null ? ` + ${money(f.fijo)} fijos por mes` : ''}. Valen solo para esa cuenta.`;
           const resto = Object.keys(datos).filter((k) => datos[k] !== undefined);
           if (resto.length) aprender(null, datos);
           return linea + (resto.length ? ` También guardé del negocio: ${resto.join(', ')}.` : '');
@@ -1115,10 +1116,11 @@ export const TOOLS = [
         if (item_id && !esItem) { sku = normalizarSku(item_id); if (!sku) return 'Ese SKU no es válido (hasta 60 caracteres, sin caracteres de control).'; }
         if (esItem) { try { sku = skuDeItem(await cliente(args).get(`/items/${item_id.trim()}`)); } catch { sku = leerCerebro().productos?.[item_id]?.sku || null; } }
         const id = esItem ? item_id.trim().toUpperCase() : sku;
-        aprender(id || null, datos, { sku });
+        let cuentaCosto = args.cuenta; try { cuentaCosto = cliente(args).cuenta().user_id; } catch {}
+        aprender(id || null, datos, { sku, cuenta: cuentaCosto });
         const campos = Object.entries(datos).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ');
         const otras = sku && datos.costo != null ? publicacionesDeSku(sku).filter((x) => x !== id) : [];
-        const lineaSku = sku && datos.costo != null ? `\n\n🏷️ El costo quedó en el **SKU ${sku}**: lo usan todas las publicaciones con ese SKU${otras.length ? ` (ya van ${otras.length + (esItem ? 1 : 0)}: ${[...(esItem ? [id] : []), ...otras].slice(0, 6).join(', ')})` : ''} y las que crees con ese SKU.` : esItem && datos.costo != null ? '\n\nEsta publicación no tiene SKU: el costo vale solo para ella. Si le cargás un SKU en MercadoLibre, el costo se comparte con las demás publicaciones del mismo producto.' : '';
+        const lineaSku = sku && datos.costo != null ? `\n\n🏷️ El costo quedó en el **SKU ${sku}**${fiscalDe(cuentaCosto).regimen === 'responsable_inscripto' ? ' como costo **sin IVA**, para las cuentas responsable inscripto' : ''}: lo usan todas las publicaciones con ese SKU${otras.length ? ` (ya van ${otras.length + (esItem ? 1 : 0)}: ${[...(esItem ? [id] : []), ...otras].slice(0, 6).join(', ')})` : ''} y las que crees con ese SKU.` : esItem && datos.costo != null ? '\n\nEsta publicación no tiene SKU: el costo vale solo para ella. Si le cargás un SKU en MercadoLibre, el costo se comparte con las demás publicaciones del mismo producto.' : '';
         return `🧠 Guardado en el cerebro${id ? ` de **${esItem ? id : 'SKU ' + sku}**` : ' del **negocio** (vale para todos los productos que no tengan el dato propio)'}: ${campos}. Queda en tu máquina y las herramientas lo usan solas (la calculadora ya no te lo vuelve a preguntar).${lineaSku}`;
       }
       if (args.accion === 'olvidar') {
@@ -1129,10 +1131,12 @@ export const TOOLS = [
       if (args.item_id) {
         const pr = Object.prototype.hasOwnProperty.call(d.productos || {}, args.item_id) ? d.productos[args.item_id] : null;
         const esSku = !/^M[A-Z]{2}\d+$/i.test(args.item_id.trim()) && !(pr && pr.sku !== normalizarSku(args.item_id));
-        const p = esSku ? saberDe(null, args.item_id) : saberDe(args.item_id);
+        const p = esSku ? saberDe(null, args.item_id, args.cuenta) : saberDe(args.item_id, null, args.cuenta);
         const lineas = [];
         if (p.sku && !esSku) lineas.push(`- SKU: ${p.sku}`);
         if (p.costo != null) lineas.push(`- Costo: ${dinero(p.costo)}${p.costoDelSku ? ` (del SKU ${p.costoDelSku.sku}${p.costoDelSku.de && p.costoDelSku.de !== args.item_id && p.costoDelSku.de !== p.costoDelSku.sku ? `, cargado en ${p.costoDelSku.de}` : ''})` : ''}`);
+        const ri = p.sku ? d.skus?.[p.sku]?.costo_ri : null;
+        if (ri != null) lineas.push(`- Costo sin IVA (cuentas responsable inscripto): ${dinero(ri)}`);
         if (esSku && p.sku) { const pubs = publicacionesDeSku(p.sku); if (pubs.length) lineas.push(`- Publicaciones con este SKU: ${pubs.join(', ')}`); }
         if (p.impuestos_pct != null) lineas.push(`- Impuestos: ${p.impuestos_pct}%${d.productos[args.item_id]?.impuestos_pct == null ? ' (heredado del negocio)' : ''}`);
         if (p.costo_envio != null) lineas.push(`- Envío por unidad: ${dinero(p.costo_envio)}`);
@@ -1145,7 +1149,7 @@ export const TOOLS = [
       const neg = [];
       if (d.negocio.impuestos_pct != null) neg.push(`- Impuestos del negocio: ${d.negocio.impuestos_pct}%`);
       if (d.negocio.costo_envio != null) neg.push(`- Envío por unidad (default): ${dinero(d.negocio.costo_envio)}`);
-      for (const id of Object.keys(d.cuentas || {})) { const f = fiscalDe(id, d); neg.push(`- Impuestos de la cuenta ${id}: ${f.pct ?? 0}%${f.fijo != null ? ` + ${money(f.fijo)} fijos por mes` : ''}`); }
+      for (const id of Object.keys(d.cuentas || {})) { const f = fiscalDe(id, d); neg.push(`- Impuestos de la cuenta ${id}: ${f.regimen ? f.regimen.replace('_', ' ') + ', ' : ''}${f.pct == null ? '% sin cargar' : f.pct + '%'}${f.fijo != null ? ` + ${money(f.fijo)} fijos por mes` : ''}`); }
       for (const n of d.negocio.notas || []) neg.push(`- 📝 ${n.texto}`);
       return `# 🧠 El cerebro del conector\n\n## Negocio\n` + (neg.length ? neg.join('\n') : '- (nada guardado todavía)') +
         `\n\n## Productos con datos (${prods.length})\n` + (prods.length ? prods.map((id) => {
@@ -1154,7 +1158,7 @@ export const TOOLS = [
           const cs = p.sku ? costoDeSku(p.sku) : null;
           return `- **${id}**: ${[p.sku ? `SKU ${p.sku}` : '', p.costo != null ? 'costo ' + dinero(p.costo) : cs != null ? `costo ${dinero(cs)} (del SKU)` : '', p.medidas ? 'medidas ✔' : '', p.incluye ? 'incluye ✔' : '', (p.notas?.length || 0) ? p.notas.length + ' nota(s)' : ''].filter(Boolean).join(' · ') || 'solo creado'}`;
         }).filter(Boolean).join('\n') : '- (ninguno)') +
-        (Object.keys(d.skus || {}).length ? `\n\n## Costos por SKU (${Object.keys(d.skus).length})\n` + Object.entries(d.skus).map(([k, x]) => { const n = publicacionesDeSku(k).length; return `- **${k}**: costo ${dinero(x.costo)}${n ? ` · ${n} publicación(es)` : ''}`; }).join('\n') : '') +
+        (Object.keys(d.skus || {}).length ? `\n\n## Costos por SKU (${Object.keys(d.skus).length})\n` + Object.entries(d.skus).map(([k, x]) => { const n = publicacionesDeSku(k).length; return `- **${k}**: costo ${x.costo != null ? dinero(x.costo) : 'pagado sin cargar'}${x.costo_ri != null && x.costo_ri !== x.costo ? ` (sin IVA ${dinero(x.costo_ri)})` : ''}${n ? ` · ${n} publicación(es)` : ''}`; }).join('\n') : '') +
         `\n\nTodo esto vive en tu máquina (cerebro.json) y nunca sale de ahí.`;
     },
   },
@@ -1163,13 +1167,11 @@ export const TOOLS = [
     description: 'Trae al cerebro los costos por SKU cargados en el Product Factory viejo (app Python, tabla finance_sku_costs de factory.sqlite3). La base del PF2 se abre en SOLO LECTURA. Sin confirmar muestra una VISTA PREVIA: SKU nuevos, SKU con costo distinto al del cerebro y SKU que el PF2 conoce pero no tienen costo. Con confirmar=true escribe los nuevos y los distintos en el cerebro (respaldo de cerebro.json antes). El costo se calcula por régimen como el PF2: responsable_inscripto (Nuvela, default: sin IVA de la compra) o monotributo (Morfea: lo pagado). SKU canónico: se quita el prefijo NUV- y los COMBO- pasan a KIT-. Ruta de la base: parámetro ruta o variable PF2_DB (archivo o carpeta); por defecto ~/ProductFactory/factory-data. Nunca escribe en MercadoLibre.',
     schema: {
       confirmar: z.boolean().optional().describe('true para escribir en el cerebro lo que mostró la vista previa. Sin esto, solo muestra'),
-      regimen: z.enum(['responsable_inscripto', 'monotributo']).optional().describe('Cómo derivar el costo por unidad. Default responsable_inscripto (Nuvela)'),
       sumar_iva_compra: z.boolean().optional().describe('Solo monotributo: sumar el IVA de las compras Factura A + IVA al costo (Morfea hoy no lo suma)'),
       ruta: z.string().optional().describe('Ruta a factory.sqlite3 o a su carpeta (si no, PF2_DB o ~/ProductFactory/factory-data)'),
     },
     async run(args) {
-      const regimen = args.regimen || 'responsable_inscripto';
-      const pf2 = leerPF2(args.ruta, { regimen, sumarIvaCompra: !!args.sumar_iva_compra });
+      const pf2 = leerPF2(args.ruta, { sumarIvaCompra: !!args.sumar_iva_compra });
       const cmp = compararConCerebro(pf2);
       const din = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
       const MAX = 40;
@@ -1177,13 +1179,14 @@ export const TOOLS = [
       const conCosto = [...pf2.costos.values()].filter((x) => x.costo != null).length;
       const cab = [`- Base: \`${pf2.archivo}\` (abierta en solo lectura)`,
         `- ${pf2.costos.size} SKU con costo cargado en el PF2 (${pf2.filas} registros con historial) · ${conCosto} con costo usable · ${pf2.sinCosto.length} SKU sin costo`,
-        `- Régimen: **${regimen === 'monotributo' ? 'monotributo' + (args.sumar_iva_compra ? ' (sumando el IVA de la compra)' : ' (lo pagado)') : 'responsable inscripto (sin IVA de la compra)'}**`];
+        `- Se guardan los dos costos: **lo pagado**${args.sumar_iva_compra ? ' (sumando el IVA de la compra)' : ''} para monotributo y **sin IVA** para responsable inscripto`,
+        ...(cmp.protegidos.length ? [`- 🔒 ${cmp.protegidos.length} SKU corregidos después con una planilla: no se pisan (${cmp.protegidos.slice(0, 8).map((x) => x.sku).join(', ')}${cmp.protegidos.length > 8 ? '…' : ''})`] : [])];
       const renombrados = [...pf2.costos.values()].filter((x) => x.motivo);
       if (args.confirmar) {
-        if (!cmp.nuevos.length && !cmp.distintos.length) return ['# 🧠 Costos del PF2: nada para importar', ...cab, '', `Los ${cmp.iguales.length} SKU con costo ya están iguales en el cerebro.`].join('\n');
-        const r = aplicarAlCerebro(cmp, { regimen });
+        if (!cmp.nuevos.length && !cmp.distintos.length && !cmp.completar.length) return ['# 🧠 Costos del PF2: nada para importar', ...cab, '', `Los ${cmp.iguales.length} SKU con costo ya están iguales en el cerebro.`].join('\n');
+        const r = aplicarAlCerebro(cmp);
         return ['# ✅ Costos del PF2 importados al cerebro', ...cab, '',
-          `- **${cmp.nuevos.length}** SKU nuevos y **${cmp.distintos.length}** actualizados (${r.escritos} en total). ${cmp.iguales.length} ya estaban iguales.`,
+          `- **${cmp.nuevos.length}** SKU nuevos y **${cmp.distintos.length}** actualizados (${r.escritos} en total${cmp.completar.length ? `, contando ${cmp.completar.length} a los que solo se les agregó el costo sin IVA` : ''}). ${cmp.iguales.length} ya estaban iguales.`,
           r.respaldo ? `- Respaldo del cerebro anterior: \`${r.respaldo}\`` : '- No había cerebro todavía: no hizo falta respaldo.',
           pf2.sinCosto.length ? `- ${pf2.sinCosto.length} SKU siguen sin costo en el PF2: cargalos con ml_cerebro guardar item_id=<SKU> costo=…` : '',
           '', 'Los costos quedaron por SKU: los usan todas las publicaciones con ese SKU (rentabilidad, resultados, crear publicación).'].filter((x) => x !== '').join('\n');
@@ -1193,7 +1196,8 @@ export const TOOLS = [
         '', `## ✏️ SKU con costo distinto al del cerebro (${cmp.distintos.length})`, cmp.distintos.length ? lista(cmp.distintos, (x) => `- **${x.sku}**: cerebro ${din(x.antes)} → PF2 ${din(x.costo)}${x.motivo ? ` _(en el PF2: ${x.crudo}, ${x.motivo})_` : ''}`) : '- (ninguno)',
         '', `## ❔ SKU sin costo en el PF2 (${cmp.sinCosto.length})`, cmp.sinCosto.length ? lista(cmp.sinCosto, (s) => `- ${s}${pf2.origenes.get(s) ? ` (${pf2.origenes.get(s)})` : ''}`) : '- (ninguno)',
         '', `Iguales en los dos lados: ${cmp.iguales.length}.` + (renombrados.length ? ` SKU llevados al canónico (sin NUV-, combos con KIT-): ${renombrados.length}.` : '') + (pf2.choques.length ? ` ⚠️ ${pf2.choques.length} SKU estaban dos veces (ej. COMBO- y KIT-): quedó el canónico (${pf2.choques.slice(0, 3).map((c) => `${c.queda} sobre ${c.descartado}`).join(', ')}${pf2.choques.length > 3 ? '…' : ''}).` : ''),
-        '', cmp.nuevos.length || cmp.distintos.length ? `Nada se escribió todavía. Para cargar los ${cmp.nuevos.length + cmp.distintos.length} costos en el cerebro (con respaldo antes): \`ml_importar_costos_pf2 confirmar=true${args.regimen ? ' regimen=' + regimen : ''}\`.` : 'El cerebro ya tiene todos los costos del PF2: no hay nada para importar.'].join('\n');
+        ...(cmp.completar.length ? ['', `🧾 ${cmp.completar.length} SKU con el mismo costo: solo se les agrega el costo sin IVA para cuentas responsable inscripto.`] : []),
+        '', cmp.nuevos.length || cmp.distintos.length || cmp.completar.length ? `Nada se escribió todavía. Para cargar los ${cmp.nuevos.length + cmp.distintos.length + cmp.completar.length} costos en el cerebro (con respaldo antes): \`ml_importar_costos_pf2 confirmar=true${args.sumar_iva_compra ? ' sumar_iva_compra=true' : ''}\`.` : 'El cerebro ya tiene todos los costos del PF2: no hay nada para importar.'].join('\n');
     },
   },
   // ───────────────────────── Publicidad y rentabilidad ─────────────────────────
@@ -1248,15 +1252,15 @@ export const TOOLS = [
       precio: z.number().positive().optional().describe('Precio de venta; si hay item_id se toma el de la publicación'),
       costo: z.number().min(0).optional().describe('Costo del producto (lo que te sale a vos) — SIEMPRE preguntarlo al usuario'),
       impuestos_pct: z.number().min(0).max(60).optional().describe('% de impuestos sobre el precio (IIBB, monotributo/IVA según su situación) — SIEMPRE preguntarlo'),
-      costo_envio: z.number().min(0).optional().describe('Lo que paga el vendedor de envío por unidad (si ofrece envío gratis). Default 0'),
+      costo_envio: z.number().min(0).optional().describe('Lo que paga el vendedor de envío por unidad (si ofrece envío gratis). Sin esto, con item_id se usa la tarifa real de ML'),
       dias_ads: z.number().int().min(1).max(90).optional().describe('Período para promediar la publicidad (default 30)') },
     async run(args) {
       const c = cliente(args);
       const dinero = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 });
-      let precio = args.precio, tipo = 'gold_special', titulo = null, sku = null;
+      let precio = args.precio, tipo = 'gold_special', titulo = null, sku = null, item = null;
       if (args.item_id) {
         const b = await c.get(`/items/${args.item_id}`);
-        precio = precio ?? b.price; tipo = b.listing_type_id || tipo; titulo = b.title;
+        precio = precio ?? b.price; tipo = b.listing_type_id || tipo; titulo = b.title; item = b;
         sku = skuDeItem(b); if (sku) vincularSku(args.item_id, sku);
       }
       // 🧠 El cerebro completa lo que el usuario no pasó, y aprende lo que sí pasó (el costo, por SKU)
@@ -1266,10 +1270,12 @@ export const TOOLS = [
       let costoFinal = args.costo, impuestosFinal = args.impuestos_pct, envioFinal = args.costo_envio;
       if (costoFinal == null && sabido.costo != null) { costoFinal = sabido.costo; memoria.push(`costo ${'$ ' + Number(sabido.costo).toLocaleString('es-AR')} ${sabido.costoDelSku ? `del SKU ${sabido.costoDelSku.sku}${sabido.costoDelSku.de && sabido.costoDelSku.de !== args.item_id && sabido.costoDelSku.de !== sabido.costoDelSku.sku ? ` (cargado en ${sabido.costoDelSku.de})` : ''}` : 'guardado'}`); }
       if (impuestosFinal == null && sabido.impuestos_pct != null) { impuestosFinal = sabido.impuestos_pct; const f = fiscalDe(idCuenta).fijo; memoria.push(`impuestos ${sabido.impuestos_pct}% guardados${f != null ? ` (la cuota fija de ${money(f)} por mes no se reparte por unidad: va en ml_numeros)` : ''}`); }
+      let notaEnvio = '';
+      if (envioFinal == null && args.item_id) { envioFinal = (await costoEnvioDe(c, idCuenta, args.item_id)) ?? undefined; if (envioFinal != null) notaEnvio = envioFinal > 0 ? ' (envío gratis, tarifa actual de ML)' : ' (lo paga el comprador)'; }
       if (envioFinal == null && sabido.costo_envio != null) { envioFinal = sabido.costo_envio; memoria.push(`envío ${'$ ' + Number(sabido.costo_envio).toLocaleString('es-AR')} guardado`); }
       const faltan = [];
       if (!precio) faltan.push('el **precio de venta** (o pasame el item_id y lo traigo)');
-      if (costoFinal == null) faltan.push(`el **costo del producto** (lo que te sale a vos, con IVA si corresponde)${sku ? ` — lo guardo en el SKU ${sku} y vale para todas sus publicaciones` : ''}`);
+      if (costoFinal == null) faltan.push(`el **costo del producto** (${fiscalDe(idCuenta).regimen === 'responsable_inscripto' ? 'sin el IVA de la compra, porque esta cuenta es responsable inscripto' : 'lo que te sale a vos, con IVA si corresponde'})${sku ? ` — lo guardo en el SKU ${sku} y vale para todas sus publicaciones` : ''}`);
       if (impuestosFinal == null) faltan.push('el **% de impuestos** sobre la venta (IIBB + monotributo o IVA según tu situación — si no lo sabés, tu contador lo tiene en 1 minuto)');
       if (faltan.length) return 'Para calcular la rentabilidad real me falta:\n- ' + faltan.join('\n- ') + '\n\nCon esos datos te doy el desglose peso por peso (y los guardo en el cerebro para no volver a preguntarlos).';
       // Aprender lo que vino nuevo
@@ -1277,15 +1283,9 @@ export const TOOLS = [
       if (args.costo != null && args.costo !== sabido.costo) aprendido.costo = args.costo;
       if (args.impuestos_pct != null && args.impuestos_pct !== sabido.impuestos_pct) aprendido.impuestos_pct = args.impuestos_pct;
       if (args.costo_envio != null && args.costo_envio !== sabido.costo_envio) aprendido.costo_envio = args.costo_envio;
-      if (Object.keys(aprendido).length) aprender(args.item_id || null, aprendido, { sku });
+      if (Object.keys(aprendido).length) aprender(args.item_id || null, aprendido, { sku, cuenta: idCuenta });
       const sitio = (await c.get('/users/me')).site_id || 'MLA';
-      let pct = 14, fijo = 0;
-      try {
-        const lp = await c.get(`/sites/${sitio}/listing_prices`, { price: precio });
-        const fila = (Array.isArray(lp) ? lp : []).find((x) => x.listing_type_id === tipo) || (Array.isArray(lp) ? lp[0] : null);
-        if (fila?.sale_fee_details) { pct = fila.sale_fee_details.percentage_fee ?? pct; fijo = fila.sale_fee_details.fixed_fee ?? 0; }
-        else if (fila?.sale_fee_amount != null) { pct = null; fijo = fila.sale_fee_amount; }
-      } catch {}
+      const { pct, fijo } = await comisionML(c, sitio, precio, tipo, new Map(), item);
       const comision = pct != null ? precio * pct / 100 + fijo : fijo;
       // Publicidad por unidad: gasto de ads del período / unidades vendidas por ads
       let adsPorUnidad = 0, notaAds = 'sin campañas activas (o sin item_id): $ 0';
@@ -1312,7 +1312,7 @@ export const TOOLS = [
         `| Precio de venta | ${dinero(precio)} |\n` +
         `| − Comisión MercadoLibre (${pct != null ? pct + '%' + (fijo ? ' + ' + dinero(fijo) : '') : 'tarifa'}) | −${dinero(comision)} |\n` +
         `| − Publicidad por unidad (${notaAds}) | −${dinero(adsPorUnidad)} |\n` +
-        `| − Envío a cargo del vendedor | −${dinero(envio)} |\n` +
+        `| − Envío a cargo del vendedor${notaEnvio} | −${dinero(envio)} |\n` +
         `| − Impuestos (${impuestosFinal}% del precio) | −${dinero(impuestos)} |\n` +
         `| − Costo del producto | −${dinero(costoFinal)} |\n` +
         `| **= Ganancia neta por unidad** | **${dinero(ganancia)}** |\n\n` +
@@ -1869,7 +1869,7 @@ export const TOOLS = [
       let numeros = null;
       if (args.costo != null && analisis.length === 1 && analisis[0].a.precios.mediana) {
         const neg = saberDe('__negocio__', null, c.cuenta().user_id), cache = new Map(), a = analisis[0].a;
-        const calc = async (precio) => { const f = await comisionML(c, sitio, precio, 'gold_special', cache); return { precio, ...rentabilidadDe({ precio, pct: f.pct, fijo: f.fijo, costo: args.costo, impuestos_pct: neg.impuestos_pct ?? 0, envio: args.costo_envio ?? 0 }) }; };
+        const calc = async (precio) => { const f = await comisionML(c, sitio, precio, 'gold_special', cache, analisis[0].o.categoria ? { category_id: analisis[0].o.categoria } : null); return { precio, ...rentabilidadDe({ precio, pct: f.pct, fijo: f.fijo, costo: args.costo, impuestos_pct: neg.impuestos_pct ?? 0, envio: args.costo_envio ?? 0 }) }; };
         numeros = { p25: await calc(a.precios.p25), med: await calc(a.precios.mediana), impuestos: neg.impuestos_pct };
         a.puntaje = Math.max(0, Math.min(100, a.puntaje + (numeros.p25.margen >= 20 ? 10 : numeros.p25.margen >= 10 ? 5 : numeros.med.ganancia <= 0 ? -25 : 0)));
       }

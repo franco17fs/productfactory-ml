@@ -141,6 +141,7 @@ export function crearMockMeli() {
   });
   // Como ML desde octubre 2026: el multiget viejo está dado de baja y /items/bulk pide body.campo, hasta 20
   app.get('/items', auth, (_q, res) => res.status(403).json({ message: 'Resource deprecated - client no longer allowed to consume this resource' }));
+  app.get('/users/:uid/shipping_options/free', auth, (req, res) => mercado.envioGratis?.[req.query.item_id] == null ? res.status(404).json({ message: 'not found' }) : res.json({ coverage: { all_country: { list_cost: mercado.envioGratis[req.query.item_id], currency_id: 'ARS' } } }));
   app.get('/items/bulk', auth, (req, res) => String(req.query.ids).split(',').length > 20 ? res.status(400).json({ message: 'máximo 20 ids' })
     : req.query.attributes && !String(req.query.attributes).split(',').every((a) => a === 'status_code' || a.startsWith('body.')) ? res.status(400).json({ message: 'attributes inválidos' })
     : res.json(String(req.query.ids).split(',').map((id) => ({ id, status_code: 200, body: { id, title: 'Producto ' + id, price: 42000, currency_id: 'ARS', available_quantity: 10, sold_quantity: 55, status: 'active', permalink: 'https://articulo.mercadolibre.com.ar/' + id, catalog_listing: id === 'MLA111', ...(mercado.items?.[id] || {}) } }))));
@@ -180,7 +181,7 @@ export function crearMockMeli() {
     res.json({ total: preguntasPend.length, questions: preguntasPend });
   });
   app.post('/answers', auth, (req, res) => req.body?.question_id ? res.json({ ok: true }) : res.status(400).json({ message: 'falta question_id' }));
-  app.get('/sites/MLA/listing_prices', auth, (_q, res) => res.json([{ listing_type_id: 'gold_special', listing_type_name: 'Clásica', sale_fee_amount: 5900, sale_fee_details: { percentage_fee: 14, fixed_fee: 0 } }]));
+  app.get('/sites/MLA/listing_prices', auth, (req, res) => mercado.comision && req.query.category_id ? res.json([{ listing_type_id: 'gold_special', sale_fee_details: { percentage_fee: 16.5, fixed_fee: 2740 } }, { listing_type_id: 'gold_pro', sale_fee_details: { percentage_fee: req.query.tags === '3x_campaign' ? 25 : 30, fixed_fee: 2740 } }]) : res.json([{ listing_type_id: 'gold_special', listing_type_name: 'Clásica', sale_fee_amount: 5900, sale_fee_details: { percentage_fee: 14, fixed_fee: 0 } }]));
   app.get('/sites/MLA/search', auth, (req, res) => {
     if (req.query.nickname || req.query.seller_id) return res.json({ paging: { total: mercado.rival.length }, results: mercado.rival });
     if (req.query.q === 'termo 1 litro') return res.json({ paging: { total: mercado.busqueda.length }, results: mercado.busqueda });
@@ -567,10 +568,10 @@ async function pruebas() {
     process.env.PF2_DB = dirPF2; // carpeta: busca factory.sqlite3 adentro
     const t = await IMP.run({});
     delete process.env.PF2_DB;
-    contiene(t, 'Vista previa', 'solo lectura', 'SKU nuevos para el cerebro (2)', '**PF2-MATE**: $ 1.500', '**KIT-PF2-DUO**: $ 1.600',
-      'costo distinto al del cerebro (1)', '**PF2-TAZA**: cerebro $ 999 → PF2 $ 1.000', 'NUV-PF2-TAZA',
+    contiene(t, 'Vista previa', 'solo lectura', 'SKU nuevos para el cerebro (2)', '**PF2-MATE**: $ 1.500', '**KIT-PF2-DUO**: $ 1.810',
+      'costo distinto al del cerebro (1)', '**PF2-TAZA**: cerebro $ 999 → PF2 $ 1.210', 'NUV-PF2-TAZA',
       'sin costo en el PF2 (4)', 'KIT-PF2-SOLO (kits)', 'PF2-PUB (publicaciones)', 'PF2-SINCOSTO (catálogo)', 'PF2-ROTO',
-      'Iguales en los dos lados: 1', 'KIT-PF2-DUO sobre COMBO-PF2-DUO', 'confirmar=true');
+      'Iguales en los dos lados: 0', '1 SKU con el mismo costo', 'KIT-PF2-DUO sobre COMBO-PF2-DUO', 'confirmar=true');
     if (t.includes('NUV-PF2-PUB') || /\*\*COMBO-/.test(t)) throw new Error('mostró un SKU no canónico');
     if (fs.readFileSync(ARCH_CEREBRO, 'utf8') !== antes) throw new Error('la vista previa escribió el cerebro');
     if (huellaPF2() !== huellaInicial) throw new Error('tocó la base del PF2');
@@ -582,7 +583,9 @@ async function pruebas() {
     const resp = fs.readdirSync(dirTemp).filter((f) => f.startsWith('cerebro.respaldo-'));
     if (resp.length !== 1 || fs.readFileSync(path.join(dirTemp, resp[0]), 'utf8') !== antes) throw new Error('el respaldo no es el cerebro anterior');
     const cer = await import('../src/cerebro.js');
-    const ver = { 'PF2-MATE': 1500, 'PF2-TAZA': 1000, 'KIT-PF2-DUO': 1600, 'PF2-IGUAL': 700 };
+    const ver = { 'PF2-MATE': 1500, 'PF2-TAZA': 1210, 'KIT-PF2-DUO': 1810, 'PF2-IGUAL': 700 };
+    const sk = cer.leerCerebro().skus;
+    if (sk['PF2-TAZA'].costo_ri !== 1000 || sk['KIT-PF2-DUO'].costo_ri !== 1600 || sk['PF2-MATE'].costo_ri !== 1500) throw new Error('mal el costo sin IVA');
     for (const [k, v] of Object.entries(ver)) if (cer.costoDeSku(k) !== v) throw new Error(`${k}: ${cer.costoDeSku(k)} en vez de ${v}`);
     for (const k of ['NUV-PF2-TAZA', 'COMBO-PF2-DUO', 'PF2-ROTO']) if (cer.costoDeSku(k) != null) throw new Error(`guardó ${k}`);
     if (cer.leerCerebro().skus['PF2-TAZA'].pf2?.sku_original !== 'NUV-PF2-TAZA') throw new Error('no anotó el SKU original del PF2');
@@ -591,9 +594,13 @@ async function pruebas() {
     if (fs.readdirSync(dirTemp).filter((f) => f.startsWith('cerebro.respaldo-')).length !== 1) throw new Error('respaldó sin escribir');
     if (huellaPF2() !== huellaInicial) throw new Error('tocó la base del PF2');
   });
-  await caso('importar costos PF2: monotributo usa lo pagado (y suma IVA solo si se pide); ruta inexistente avisa', async () => {
-    contiene(await IMP.run({ ruta: dbPF2, regimen: 'monotributo' }), 'monotributo (lo pagado)', '**PF2-TAZA**: cerebro $ 1.000 → PF2 $ 1.210', '**KIT-PF2-DUO**: cerebro $ 1.600 → PF2 $ 1.810');
-    contiene(await IMP.run({ ruta: dbPF2, regimen: 'monotributo', sumar_iva_compra: true }), '**PF2-MATE**: cerebro $ 1.500 → PF2 $ 1.815');
+  await caso('importar costos PF2: suma IVA solo si se pide, no pisa lo corregido por planilla; ruta inexistente avisa', async () => {
+    const cer = await import('../src/cerebro.js'), d = cer.leerCerebro(), taza = d.skus['PF2-TAZA'];
+    d.skus['PF2-TAZA'] = { costo: 800, de: 'planilla', actualizado: Date.now() }; cer.guardarCerebro(d);
+    contiene(await IMP.run({ ruta: dbPF2, confirmar: true }), '1 SKU corregidos después con una planilla', 'PF2-TAZA');
+    if (cer.costoDeSku('PF2-TAZA') !== 800) throw new Error('pisó la planilla');
+    const d2 = cer.leerCerebro(); d2.skus['PF2-TAZA'] = taza; cer.guardarCerebro(d2);
+    contiene(await IMP.run({ ruta: dbPF2, sumar_iva_compra: true }), '**PF2-MATE**: cerebro $ 1.500 → PF2 $ 1.815');
     let err = '';
     try { await IMP.run({ ruta: path.join(dirPF2, 'no-existe') }); } catch (e) { err = e.message; }
     contiene(err, 'No encuentro la base del PF2', 'PF2_DB');
@@ -617,6 +624,38 @@ async function pruebas() {
     const t = await tool('ml_rentabilidad').run({ item_id: 'MLA111', costo: 20000, impuestos_pct: 10 });
     // 42000 − 5880 (14%) − 1500 (15000/10 ventas ads) − 0 envío − 4200 (10%) − 20000 = 10420 · margen 24,8%
     contiene(t, '5.880', '1.500', '4.200', '10.420', '24,8', 'ACOS máximo');
+  });
+  await caso('ml_rentabilidad: descuenta el envío gratis real de ML', async () => {
+    mercado.envioGratis = { MLA111: 3000 };
+    try { contiene(await tool('ml_rentabilidad').run({ item_id: 'MLA111' }), 'tarifa actual de ML', '3.000', '7.420'); }
+    finally { delete mercado.envioGratis; }
+  });
+  await caso('comisión: usa la categoría, el tipo y la campaña de cuotas de la publicación', async () => {
+    const { comisionML } = await import('../src/negocio.js'), { MeliClient } = await import('../src/meli.js');
+    const c = new MeliClient({}), it = { category_id: 'MLA1055' };
+    mercado.comision = true;
+    try {
+      const ver = async (tipo, item) => { const f = await comisionML(c, 'MLA', 20000, tipo, new Map(), item); return f.pct + '+' + f.fijo; };
+      if (await ver('gold_special', it) !== '16.5+2740') throw new Error('no mandó la categoría');
+      if (await ver('gold_pro', { ...it, tags: ['3x_campaign', 'cart_eligible'] }) !== '25+2740') throw new Error('no mandó la campaña de cuotas');
+      if (await ver('gold_pro', it) !== '30+2740') throw new Error('mezcló la campaña');
+    } finally { delete mercado.comision; }
+  });
+  await caso('costo por régimen: monotributo usa lo pagado, responsable inscripto sin IVA, y no se pisan', async () => {
+    const cer = await import('../src/cerebro.js'), antes = fs.readFileSync(cer.RUTA_CEREBRO, 'utf8');
+    try {
+      const d = cer.leerCerebro(); d.skus['REG-A'] = { costo: 1210, costo_ri: 1000 }; d.skus['REG-B'] = { costo: 500 }; cer.guardarCerebro(d);
+      cer.aprenderFiscal(11, { regimen: 'monotributo' }); cer.aprenderFiscal(22, { regimen: 'responsable_inscripto' });
+      const ver = (k, cta) => cer.saberDe(null, k, cta);
+      if (ver('REG-A', 11).costo !== 1210 || ver('REG-A').costo !== 1210 || ver('REG-A', 22).costo !== 1000) throw new Error('costo equivocado por régimen');
+      if (ver('REG-B', 22).costo !== 500 || !ver('REG-B', 22).sinDatoIva || ver('REG-B', 11).sinDatoIva) throw new Error('no avisó que falta el dato de IVA');
+      cer.aprender('MLA-REG', { costo: 900 }, { sku: 'REG-A', cuenta: 22 });
+      if (cer.costoDeSku('REG-A', 22) !== 900 || cer.costoDeSku('REG-A', 11) !== 1210) throw new Error('la inscripta pisó el costo de la otra');
+      cer.aprender('MLA-REG', { costo: 1300 }, { sku: 'REG-A', cuenta: 11 });
+      if (cer.costoDeSku('REG-A', 11) !== 1300 || cer.leerCerebro().skus['REG-A'].costo_ri != null) throw new Error('quedó un costo sin IVA viejo');
+      contiene(await tool('ml_cerebro').run({ accion: 'guardar', regimen: 'responsable_inscripto', item_id: 'REG-A' }), 'de la cuenta');
+      contiene(await tool('ml_cerebro').run({ accion: 'guardar', regimen: 'responsable_inscripto' }), 'responsable inscripto');
+    } finally { fs.writeFileSync(cer.RUTA_CEREBRO, antes); }
   });
   await caso('ml_clips de un ítem muestra estados, motivos y veredicto', async () => {
     const t = await tool('ml_clips').run({ item_id: 'MLA111' });

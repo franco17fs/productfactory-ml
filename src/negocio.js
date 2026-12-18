@@ -22,13 +22,21 @@ export function rentabilidadDe({ precio, pct = 14, fijo = 0, costo, impuestos_pc
 }
 
 /** Comisión real de ML para un precio y tipo de publicación (con caché por llamada). */
-export async function comisionML(c, sitio, precio, tipo = 'gold_special', cache = new Map()) {
-  const k = `${sitio}|${tipo}|${Math.round(precio / 1000)}`;
+// La comisión depende de la categoría y de la campaña de cuotas: sin `item` (o al menos { category_id })
+// ML devuelve una tarifa genérica, más baja que la real.
+export async function comisionML(c, sitio, precio, tipo = 'gold_special', cache = new Map(), item = null) {
+  const extra = {};
+  if (item?.category_id) extra.category_id = item.category_id;
+  if (item?.shipping?.logistic_type) extra.logistic_type = item.shipping.logistic_type;
+  if (item?.shipping?.mode) extra.shipping_mode = item.shipping.mode;
+  const cuotas = (item?.tags || []).filter((t) => /campaign/.test(t)).join(',');
+  if (cuotas) extra.tags = cuotas;
+  const k = `${sitio}|${tipo}|${precio}|${Object.values(extra).join('|')}`;
   if (cache.has(k)) return cache.get(k);
   let r = { pct: 14, fijo: 0, real: false };
   try {
-    const lp = await c.get(`/sites/${sitio}/listing_prices`, { price: precio });
-    const fila = (Array.isArray(lp) ? lp : []).find((x) => x.listing_type_id === tipo) || (Array.isArray(lp) ? lp[0] : null);
+    const lp = await c.get(`/sites/${sitio}/listing_prices`, { price: precio, ...extra });
+    const fila = (Array.isArray(lp) ? lp : [lp]).find((x) => x.listing_type_id === tipo) || (Array.isArray(lp) ? lp[0] : null);
     if (fila?.sale_fee_details) r = { pct: fila.sale_fee_details.percentage_fee ?? 14, fijo: fila.sale_fee_details.fixed_fee ?? 0, real: true };
     else if (fila?.sale_fee_amount != null) r = { pct: null, fijo: fila.sale_fee_amount, real: true };
   } catch {}
@@ -164,6 +172,12 @@ export async function costosDeEnvio(c, ordenes) {
   return out;
 }
 
+/** Lo que ML le cobra hoy al vendedor por el envío gratis de una publicación (0 si lo paga el comprador). null si no lo informa. */
+export async function costoEnvioDe(c, sellerId, itemId) {
+  try { const n = (await c.get(`/users/${sellerId}/shipping_options/free`, { item_id: itemId })).coverage?.all_country?.list_cost; return n == null ? null : Number(n); }
+  catch { return null; }
+}
+
 // ───────────────────────────── Contabilidad ─────────────────────────────
 /**
  * Resultado de un período: facturación − comisiones de ML − publicidad − impuestos − costo de
@@ -173,13 +187,14 @@ export async function costosDeEnvio(c, ordenes) {
 export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { conAds = true } = {}) {
   const ordenes = await ordenesPagas(c, sellerId, desde, hasta, { maximo: 1000 });
   const items = ventasPorItem(ordenes);
-  const negocio = saberDe('__negocio__');
+  const negocio = saberDe('__negocio__', null, sellerId);
   let bruto = 0, unidades = 0, comisiones = 0, costoMercaderia = 0, envios = 0, uSinCosto = 0, comisionEstimada = false;
-  const sinCosto = [];
+  const sinCosto = [], sinDatoIva = [];
   for (const x of items) {
     bruto += x.plata; unidades += x.u;
     if (x.comisionReal && x.comision) comisiones += x.comision; else { comisiones += x.plata * 0.14; comisionEstimada = true; }
-    const sabido = x.id ? saberDe(x.id, x.sku) : negocio;
+    const sabido = x.id ? saberDe(x.id, x.sku, sellerId) : negocio;
+    if (sabido.sinDatoIva) sinDatoIva.push(x.sku);
     if (sabido.costo != null) costoMercaderia += sabido.costo * x.u; else { uSinCosto += x.u; sinCosto.push(x.titulo); }
   }
   const cobrados = await costosDeEnvio(c, ordenes);
@@ -209,7 +224,7 @@ export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { 
   const neto = bruto - comisiones - (ads ?? 0) - (impuestos ?? 0) - costoMercaderia - envios;
   const cobertura = unidades ? (unidades - uSinCosto) / unidades : 1;
   return {
-    desde, hasta, ordenes: ordenes.length, unidades, bruto, comisiones, comisionEstimada, ads, impuestos, impuestosPct, impuestosDetalle, costoMercaderia, envios, enviosSinDato, neto,
+    desde, hasta, ordenes: ordenes.length, unidades, bruto, comisiones, comisionEstimada, ads, impuestos, impuestosPct, impuestosDetalle, costoMercaderia, envios, enviosSinDato, sinDatoIva: [...new Set(sinDatoIva)], neto,
     margen: bruto ? (neto / bruto) * 100 : 0, cobertura, sinCosto: [...new Set(sinCosto)].slice(0, 10), parcial: cobertura < 1 || impuestosPct == null || enviosSinDato > 0,
     top: items.slice(0, 5).map((x) => ({ titulo: x.titulo, u: x.u, plata: x.plata })),
   };
