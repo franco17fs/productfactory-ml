@@ -1767,7 +1767,7 @@ async function pruebas() {
   const ordenInv = (id, status, sku, cantidad, fechaOrden = new Date().toISOString()) => ({ id, status, date_created: fechaOrden, total_amount: 1000, currency_id: 'ARS', order_items: [{ item: { id: 'MLA9' + id, title: 'Inv ' + sku, seller_sku: sku }, quantity: cantidad, unit_price: 1000 }] });
   await caso('inventario: todo arranca apagado y el kit se arma con el stock de sus componentes', async () => {
     contiene(await INV.run({}), 'vacío y apagado');
-    contiene(await INV.run({ accion: 'kit', sku: 'kit-mate', componentes: [{ sku: 'MATE-CAL', cantidad: 1 }, { sku: 'BOMB-AC', cantidad: 2 }] }), 'KIT-MATE', '1 × MATE-CAL', '2 × BOMB-AC', 'falta el conteo de BOMB-AC, MATE-CAL');
+    contiene(await INV.run({ accion: 'kit', sku: 'kit-mate', componentes: [{ sku: 'MATE-CAL', cantidad: 1 }, { sku: 'BOMB-AC', cantidad: 2 }] }), 'KIT-MATE', '1 × MATE-CAL', '2 × BOMB-AC', 'son dropshipping');
     contiene(await INV.run({ accion: 'contar', sku: 'KIT-MATE', cantidad: 5 }), 'es un kit');
     contiene(await INV.run({ accion: 'kit', sku: 'MATE-KIT', componentes: [{ sku: 'MATE-CAL', cantidad: 1 }] }), 'KIT-');
     contiene(await INV.run({ accion: 'ajustar', sku: 'MATE-CAL', cantidad: 3 }), 'apagado');
@@ -1841,6 +1841,90 @@ async function pruebas() {
     ordenesInv[888] = [ordenInv(9102, 'paid', 'MATE-CAL', 1)];
     contiene(await INVW.run({ confirmar: true, palabra: 'STOCK', huella: huellaInv }), 'cambiaron desde la vista previa');
     if (putsStock.length !== 2) throw new Error('escribió con una huella vieja');
+    ordenesInv = { 777: [], 888: [] };
+  });
+
+  // ───────────── Stock físico o dropshipping, compras y stock compartido ─────────────
+  const COM = tool('ml_compras');
+  const tiene = (cond, msj) => { if (!cond) throw new Error(msj); };
+  await caso('stock: todo es dropshipping hasta que se marca; en un kit mixto limita solo lo físico', async () => {
+    contiene(await INV.run({ accion: 'kit', sku: 'KIT-MIX', componentes: [{ sku: 'FIS-1', cantidad: 2 }, { sku: 'DROP-1', cantidad: 1 }] }), 'son dropshipping');
+    contiene(await INV.run({ accion: 'vincular', sku: 'KIT-MIX' }), 'es dropshipping');
+    contiene(await INV.run({ accion: 'modo', sku: 'FIS-1', stock_fisico: true }), 'stock físico', 'Falta cargar');
+    contiene(await INV.run({ accion: 'ver' }), 'falta contar FIS-1', 'DROP-1 (dropshipping)');
+    contiene(await INV.run({ accion: 'modo', sku: 'KIT-MIX', stock_fisico: true }), 'es un kit');
+    contiene(await INV.run({ accion: 'contar', sku: 'FIS-1', cantidad: 9 }), 'activado con 9');
+    const inv = await import('../src/inventario.js');
+    tiene(inv.disponible('KIT-MIX') === 4, 'el kit mixto tenía que dar 4, dio ' + inv.disponible('KIT-MIX'));
+    tiene(inv.disponible('NUV-COMBO-MIX') === 4, 'no reconoció el SKU de la otra cuenta');
+    contiene(await INV.run({ accion: 'modo', sku: 'FIS-1', stock_fisico: false }), 'dropshipping');
+    tiene(inv.disponible('KIT-MIX') === null, 'todo dropshipping no puede dar disponible');
+  });
+  await caso('compras: suma stock, reparte el flete, calcula los dos costos y actualiza el costo solo si se pide', async () => {
+    const cb = await import('../src/cerebro.js');
+    contiene(await COM.run({ accion: 'cargar', sku: 'COMP-1', cantidad: 10, total: 10000 }), 'stock físico o es dropshipping');
+    contiene(await COM.run({ accion: 'cargar', sku: 'COMP-1', cantidad: 10, costo_unitario: 900, total: 10000, stock_fisico: true }), 'no cierra');
+    contiene(await COM.run({ accion: 'cargar', sku: 'COMP-1', cantidad: 10, total: 10000, stock_fisico: true, comprobante: 'A' }), 'iva_incluido');
+    contiene(await COM.run({ accion: 'cargar', sku: 'KIT-MIX', cantidad: 1, total: 10, stock_fisico: true }), 'cargá la compra de sus componentes');
+    contiene(await COM.run({ accion: 'ver' }), 'Todavía no hay compras');
+    contiene(await COM.run({ accion: 'cargar', proveedor: 'Mayorista', comprobante: 'A', iva_incluido: false, otros_costos: 3000, stock_fisico: true, items: [{ sku: 'COMP-1', cantidad: 10, total: 10000 }, { sku: 'COMP-2', cantidad: 4, costo_unitario: 5000 }] }),
+      'Compra #1', '$39.300', '| COMP-1 | 10 | $1.000 | $1.310 | — | 10 |', '| COMP-2 | 4 | $5.000 | $6.550 | — | 4 |', 'no cambió');
+    tiene(cb.costoDeSku('COMP-1') == null, 'guardó el costo sin que se lo pidan');
+    const fila = bd.db().prepare("SELECT * FROM inv_compra_items WHERE sku = 'COMP-1'").get();
+    tiene(fila.costo_ri === 1100, 'sin IVA tenía que dar 1.100, dio ' + fila.costo_ri);
+    contiene(await COM.run({ accion: 'cargar', sku: 'COMP-1', cantidad: 5, costo_unitario: 2000, actualizar_costo: true }), 'Compra #2', '| 15 |', 'quedó actualizado');
+    tiene(cb.costoDeSku('COMP-1') === 2000, 'no actualizó el costo');
+    contiene(await COM.run({ accion: 'cargar', sku: 'SUELTO-9', cantidad: 3, total: 900, stock_fisico: false }), 'dropshipping: no suma');
+    tiene(stockDe('SUELTO-9') === undefined, 'el dropshipping sumó stock');
+    await INV.run({ accion: 'ajustar', sku: 'COMP-1', cantidad: -12, motivo: 'salida' });
+    contiene(await COM.run({ accion: 'ver', sku: 'COMP-1' }), '| COMP-1 | 5 | $2.000 | 3 |', '| COMP-1 | 10 | $1.310 | 0 |');
+    contiene(await INV.run({ accion: 'ver' }), 'Plata en stock', '$6.000');
+  });
+  await caso('compras: avisa la repetida; anular la saca del stock una sola vez, y no si después se recontó', async () => {
+    contiene(await COM.run({ accion: 'cargar', sku: 'COMP-1', cantidad: 5, costo_unitario: 2000 }), 'igual a la compra #2', 'anular id=4');
+    contiene(await COM.run({ accion: 'anular', id: 4 }), 'anulada', 'queda en 3');
+    contiene(await COM.run({ accion: 'anular', id: 4 }), 'ya estaba anulada');
+    contiene(await COM.run({ accion: 'cargar', sku: 'COMP-2', cantidad: 2, costo_unitario: 5000 }), 'Compra #5');
+    await INV.run({ accion: 'contar', sku: 'COMP-2', cantidad: 4 });
+    contiene(await COM.run({ accion: 'anular', id: 5 }), 'no resté nada');
+    tiene(stockDe('COMP-2') === 4, 'restó sobre un conteo posterior');
+  });
+  await caso('stock compartido: se vende en una cuenta y baja solo en la otra; nunca sube solo', async () => {
+    const inv = await import('../src/inventario.js'), conSku = (sku) => [{ id: 'SELLER_SKU', value_name: sku }], cant = (id) => mercado.items[id].available_quantity;
+    Object.assign(mercado.items, {
+      MLA961: { inventario: true, seller_id: 777, title: 'Compartido', status: 'active', available_quantity: 3, attributes: conSku('COMP-1') },
+      MLA962: { inventario: true, seller_id: 888, title: 'Compartido dos', status: 'active', available_quantity: 3, attributes: conSku('NUV-COMP-1') },
+      MLA963: { inventario: true, seller_id: 888, title: 'Compartido sin SKU', status: 'active', available_quantity: 50, attributes: [] } });
+    porSkuDeTienda[777]['COMP-1'] = ['MLA961']; porSkuDeTienda[888]['NUV-COMP-1'] = ['MLA962'];
+    contiene(await INV.run({ accion: 'publicacion', item_id: 'MLA999999', sku: 'COMP-1' }), 'no es una publicación');
+    contiene(await INV.run({ accion: 'publicacion', item_id: 'MLA963', sku: 'COMP-1' }), 'comparte el stock', 'TIENDA_DOS');
+    contiene(await INV.run({ accion: 'vincular', sku: 'COMP-1' }), 'vinculado');
+    tiene((await inv.bajarAutomatico()) === null, 'corrió sin que nadie lo prendiera');
+    const antes = putsStock.length;
+    contiene(await INVW.run({ sku: 'COMP-1', automatico: true }), 'No prendí nada', 'MLA963');
+    tiene(putsStock.length === antes && (await inv.bajarAutomatico()) === null, 'prendió el automático sin la palabra');
+    contiene(await INVW.run({ sku: 'COMP-1', automatico: true, confirmar: true, palabra: 'STOCK' }), 'en automático', 'MLA963', '50 → 3');
+    // Venta en la tienda 777: ML ya bajó esa publicación; las dos de la otra tienen que seguirla
+    ordenesInv[777] = [ordenInv(9301, 'paid', 'COMP-1', 1)]; mercado.items.MLA961.available_quantity = 2;
+    await inv.bajarAutomatico();
+    tiene(stockDe('COMP-1') === 2 && cant('MLA962') === 2 && cant('MLA963') === 2, `no bajó en la otra cuenta: ${stockDe('COMP-1')}, ${cant('MLA962')}, ${cant('MLA963')}`);
+    // Y al revés: venta en la 888, con el SKU escrito a la manera de esa cuenta
+    ordenesInv[888] = [ordenInv(9302, 'paid', 'NUV-COMP-1', 1)]; mercado.items.MLA962.available_quantity = 1;
+    await inv.bajarAutomatico();
+    tiene(cant('MLA961') === 1 && cant('MLA963') === 1, 'la venta de la otra cuenta no bajó la primera');
+    // Cancelación: el inventario sube, ML no se toca solo
+    const n = putsStock.length;
+    ordenesInv[777] = [ordenInv(9301, 'cancelled', 'COMP-1', 1)];
+    await inv.bajarAutomatico();
+    tiene(stockDe('COMP-1') === 2 && cant('MLA961') === 1 && putsStock.length === n, 'subió el stock sin la vista previa');
+    // Solo lectura: no escribe aunque esté prendido
+    process.env.ML_SOLO_LECTURA = '1';
+    try { tiene((await inv.bajarAutomatico({ forzar: true })) === null, 'en solo lectura igual corrió'); } finally { delete process.env.ML_SOLO_LECTURA; }
+    contiene(await INV.run({ accion: 'modo', sku: 'COMP-1', stock_fisico: false }), 'dropshipping');
+    mercado.items.MLA961.available_quantity = 99;
+    await inv.bajarAutomatico({ forzar: true });
+    tiene(cant('MLA961') === 99, 'tocó el stock de un producto dropshipping');
+    contiene(await INVW.run({ sku: 'COMP-1', automatico: false }), 'apagado');
     ordenesInv = { 777: [], 888: [] };
   });
 

@@ -99,6 +99,16 @@ export function aprenderFiscal(cuenta, datos) {
   guardarCerebro(d);
 }
 
+/** Fija el costo de un SKU con los dos valores (lo pagado y sin IVA; costo_ri null = no se sabe). */
+export function fijarCostoDeSku(sku, { costo, costo_ri = null, de }) {
+  const k = normalizarSku(sku), d = leerCerebro();
+  if (!k) throw new Error('SKU inválido.');
+  d.skus = d.skus || {};
+  const s = (d.skus[k] = { ...(deSku(d, k) || {}), costo, de, actualizado: Date.now() });
+  if (costo_ri == null) delete s.costo_ri; else s.costo_ri = costo_ri;
+  guardarCerebro(d);
+}
+
 /** Costo guardado para un SKU (o null), según el régimen de la cuenta si se indica. */
 export function costoDeSku(sku, cuenta) { const d = leerCerebro(); return costoSegun(deSku(d, normalizarSku(sku)), fiscalDe(cuenta, d).regimen); }
 

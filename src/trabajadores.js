@@ -24,6 +24,7 @@ import { rentabilidadDe, comisionML, adsDeItem, ordenesPagas, ventasPorItem, cam
 import { leerVigilancia, claveDe, tomarSnapshot, compararSnapshots } from './vigilancia.js';
 import * as base from './db.js';
 import { buscarSitio } from './buscador.js';
+import { bajarAutomatico, alertasDeBajas } from './inventario.js';
 
 const DIR = () => process.env.MELI_CONFIG_DIR || path.join(os.homedir(), '.meli-sellers-mcp');
 const ARCHIVO = () => path.join(DIR(), 'trabajadores.json');
@@ -1030,10 +1031,17 @@ export function avisoWebhook() {
  */
 export function arrancarBucle({ modo = 'conector', alAvisar, cadaMs = 60000, alEmpezar = true } = {}) {
   let corriendo = false, detenido = false;
+  const repetidas = new Set(); // el mismo aviso de stock no se repite cada minuto
   const tic = async () => {
     if (corriendo || detenido) return;
     if (!tomarCandado(modo)) return;
     corriendo = true;
+    // Primero el stock compartido: es lo que evita vender dos veces la misma unidad
+    try {
+      const avisos = alertasDeBajas(await bajarAutomatico()).filter((a) => !repetidas.has(a.ref + a.texto));
+      for (const a of avisos) { repetidas.add(a.ref + a.texto); try { alAvisar?.(a); } catch {} }
+      base.guardarAlertas(avisos);
+    } catch {}
     try { await correrCiclo({ alAvisar, modo }); } catch {} finally { corriendo = false; if (!detenido) tomarCandado(modo); }
   };
   const latido = setInterval(() => { if (!detenido && quienCorre()?.pid === process.pid) tomarCandado(modo); }, 60000);

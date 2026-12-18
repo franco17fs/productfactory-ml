@@ -107,6 +107,26 @@ export function leerPF2(ruta, opciones = {}) {
   } finally { db.close(); }
 }
 
+/** Composición de kits y packs del PF2 (kits + kit_components + catalog_components), con SKU canónico. */
+export function leerKitsPF2(ruta) {
+  const DatabaseSync = cargarSqlite(), db = new DatabaseSync(resolverRuta(ruta), { readOnly: true });
+  try {
+    const tablas = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
+    for (const t of ['kits', 'kit_components', 'catalog_components']) if (!tablas.has(t)) throw new Error(`La base del PF2 no tiene la tabla ${t}.`);
+    const nombres = new Map(db.prepare('SELECT code, name FROM catalog_components').all().map((x) => [x.code, x.name])), partes = new Map();
+    for (const x of db.prepare('SELECT kit_sku, component_code, quantity FROM kit_components').all()) {
+      if (!partes.has(x.kit_sku)) partes.set(x.kit_sku, []);
+      partes.get(x.kit_sku).push({ sku: normalizarSku(x.component_code), nombre: nombres.get(x.component_code) ?? null, cantidad: Number(x.quantity) });
+    }
+    const out = new Map();
+    for (const k of db.prepare('SELECT sku, name, status FROM kits ORDER BY sku').all()) {
+      const { sku } = skuCanonico(k.sku);
+      if (sku && partes.has(k.sku) && !out.has(sku)) out.set(sku, { sku, nombre: k.name, aConfirmar: k.status !== 'confirmed', componentes: partes.get(k.sku) });
+    }
+    return [...out.values()];
+  } finally { db.close(); }
+}
+
 // ───────────── Vista previa y aplicación ─────────────
 export function compararConCerebro(pf2, cerebro = leerCerebro()) {
   const skus = cerebro.skus || {};
@@ -115,8 +135,8 @@ export function compararConCerebro(pf2, cerebro = leerCerebro()) {
     if (x.costo == null) continue;
     const s = Object.prototype.hasOwnProperty.call(skus, x.sku) ? skus[x.sku] : null, actual = s?.costo ?? null;
     const cambia = actual == null || Math.abs(Number(actual) - x.costo) >= 0.01;
-    // Corregido a mano con una planilla después de la carga del PF2: el PF2 no lo pisa
-    if (actual != null && cambia && s.de === 'planilla' && !(Date.parse(x.entrada.recorded_at) > s.actualizado)) protegidos.push({ ...x, antes: Number(actual) });
+    // Corregido con una planilla o con una compra después de la carga del PF2: el PF2 no lo pisa
+    if (actual != null && cambia && ['planilla', 'compra'].includes(s.de) && !(Date.parse(x.entrada.recorded_at) > s.actualizado)) protegidos.push({ ...x, antes: Number(actual) });
     else if (actual == null) nuevos.push(x);
     else if (cambia) distintos.push({ ...x, antes: Number(actual) });
     else if (s.costo_ri == null || Math.abs(Number(s.costo_ri) - x.costoRi) >= 0.01) completar.push(x);

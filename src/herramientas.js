@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { MeliClient, MeliError, listarCuentas, urlDeAutorizacion, canjearCode, borrarCuenta, fijarPredeterminada } from './meli.js';
 import { VERSION, chequearActualizacion } from './version.js';
 import { leerCerebro, saberDe, aprender, olvidar, normalizarSku, skuDeItem, vincularSku, costoDeSku, publicacionesDeSku, fiscalDe, aprenderFiscal } from './cerebro.js';
-import { leerPF2, compararConCerebro, aplicarAlCerebro } from './importar_pf2.js';
+import { leerKitsPF2, leerPF2, compararConCerebro, aplicarAlCerebro } from './importar_pf2.js';
 import { armarResultados, resultadosEnMarkdown, conectarDrive, desconectarDrive, configDrive, claveDrive, exportarADrive, detectarCarpetaDrive, CARPETA_NOMBRE } from './resultados.js';
 import { auditarItem } from './auditoria.js';
 import { buscarSitio, panoramaCatalogo, panoramaEnTexto, esBloqueo, SIN_BUSCADOR } from './buscador.js';
@@ -19,7 +19,8 @@ import { estadoDB, leerMediciones, precioSinCambiosDesde, backupDB, RETENCION_DI
 import { decidir, confirmarFecha, agregarFechaPropia, jefe, nombrarJefe } from './trabajadores.js';
 import { EQUIPO, IDS, etiqueta, resumenAlertas, resolverTrabajador, leerEquipo, asignarTarea, quitarTarea, tareasDe, actualizarEquipo, correrCiclo, leerBandeja, quienCorre, INTERVALO_MINIMO } from './trabajadores.js';
 import { skuCanonico, rolDeCuenta, leerMapaCuentas, reglaPrecio, precioParejoEntreCuentas, reglaTextos, reglaImagenes, revisarCuotas, leerMedidas, medidasDeTexto } from './reglas.js';
-import { contar as contarInv, ajustar as ajustarInv, apagar as apagarInv, definirKit, vincular as vincularInv, resumen as resumenInv, movimientos as movimientosInv, escrituras as escriturasInv, sincronizarVentas, planStock, escribirStock, InventarioError } from './inventario.js';
+import { contar as contarInv, ajustar as ajustarInv, apagar as apagarInv, definirKit, vincular as vincularInv, resumen as resumenInv, movimientos as movimientosInv, escrituras as escriturasInv, sincronizarVentas, planStock, escribirStock, fijarModo, importarKits, vincularPublicacion, fijarAutomatico, bajarAutomatico, InventarioError } from './inventario.js';
+import { cargarCompra, anularCompra, listarCompras, valorDe, COMPROBANTES } from './compras.js';
 import { leerVigilancia, agregarObjetivo, quitarObjetivo, claveDe, tomarSnapshot, compararSnapshots, guardarVigilancia, registrarHistorial, leerHistorial } from './vigilancia.js';
 
 const money = (n, moneda = '$') => n == null ? '—' : `${moneda} ${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 })}`;
@@ -140,6 +141,32 @@ function textoPlan(p) {
   if (p.cambios.length) l.push('', `🔑 Huella de esta vista previa: **${p.huella}** (si algo cambia antes de escribir, la huella cambia y no se escribe).`);
   return l.join('\n');
 }
+// ── Compras: textos de ml_compras ──
+const FACTURA = { A: 'Factura A', BC: 'Factura B o C', NONE: 'sin factura' };
+function comprasTexto(args) {
+  const accion = args.accion || 'ver', ent = (n) => (n == null ? '—' : Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 })), dia = (t) => new Date(t).toLocaleDateString('es-AR');
+  if (accion === 'cargar') {
+    const r = cargarCompra(args);
+    return [`## 🧾 Compra #${r.id} cargada — ${dia(r.t)}${r.proveedor ? ` · ${r.proveedor}` : ''}${r.comprobante ? ` · ${FACTURA[r.comprobante]}` : ''}`,
+      `Total pagado: **$${ent(r.total)}** por ${ent(r.unidades)} unidad(es)${r.otros ? `, con $${ent(r.otros)} de otros costos repartidos` : ''}${r.ivaAparte ? ' (IVA sumado)' : ''}.`, '',
+      '| SKU | Cantidad | Precio de compra | Costo real por unidad | Costo que tenía | Stock |', '| --- | --- | --- | --- | --- | --- |',
+      ...r.items.map((x) => `| ${x.sku} | ${ent(x.cantidad)} | $${ent(x.unitario)} | $${ent(x.costo)} | ${x.costo_antes == null ? '—' : '$' + ent(x.costo_antes)} | ${x.fisico ? ent(x.stock) : 'dropshipping: no suma'} |`),
+      ...(r.items.some((x) => x.activada) ? ['', `☑ Pasaron a stock físico: ${r.items.filter((x) => x.activada).map((x) => x.sku).join(', ')}. Las ventas descuentan desde ahora; si ya tenías unidades de antes o vendiste de esta compra, corregilo con un conteo.`] : []),
+      ...(r.igual ? ['', `⚠️ Es igual a la compra #${r.igual}, cargada en las últimas 24 horas. Si se repitió: accion=anular id=${r.id}`] : []),
+      '', r.costoActualizado ? '💾 El costo de estos SKU quedó actualizado para la rentabilidad.' : r.items.some((x) => x.costo_antes == null || Math.abs(x.costo - x.costo_antes) > 0.5) ? 'El costo que usa la rentabilidad no cambió (para cambiarlo con una compra: actualizar_costo=true al cargarla).' : 'El costo coincide con el que usa la rentabilidad.'].join('\n');
+  }
+  if (accion === 'anular') {
+    if (args.id == null) return 'Decime qué compra (id).';
+    const r = anularCompra(args.id);
+    return [`🗑️ Compra #${r.id} anulada (queda en el historial).`, ...r.items.filter((x) => x.fisico).map((x) => x.devuelto ? `- ${x.sku}: −${ent(x.cantidad)}, queda en ${ent(x.stock)}` : `- ${x.sku}: no resté nada${x.recontado ? ', porque lo contaste (o lo apagaste) después de la compra' : ''}`), 'Si al cargarla actualizaste el costo, ese costo sigue guardado.'].join('\n');
+  }
+  const cs = listarCompras({ sku: args.sku, limite: args.limite });
+  if (!cs.length) return args.sku ? `No hay compras cargadas de ${normalizarSku(args.sku)}.` : 'Todavía no hay compras cargadas. Para cargar una: ml_compras accion=cargar';
+  return [`# 🧾 Compras${args.sku ? ` de ${normalizarSku(args.sku)}` : ''} (${cs.length})`, '', '| # | Fecha | Proveedor | Producto | Cantidad | Costo real por unidad | Quedan | Total de la compra |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...cs.flatMap((c) => c.items.map((x, i) => `| ${i ? '' : c.id + (c.anulada ? ' ❌ anulada' : '')} | ${i ? '' : dia(c.t)} | ${i ? '' : c.proveedor || ''} | ${x.sku} | ${ent(x.cantidad)} | $${ent(x.costo)} | ${x.fisico ? ent(x.quedan) : 'dropshipping'} | ${i ? '' : '$' + ent(c.total)} |`)),
+    '', `Total comprado (sin las anuladas): **$${ent(cs.filter((c) => !c.anulada).reduce((s, c) => s + c.total, 0))}**. "Quedan" supone que sale primero lo más viejo.`,
+    ...cs.filter((c) => c.nota).map((c) => `- #${c.id}: ${c.nota}`)].join('\n');
+}
 async function inventarioTexto(args) {
   const accion = args.accion || 'ver';
   const ent = (n) => (n == null ? '—' : Number(n).toLocaleString('es-AR'));
@@ -156,11 +183,32 @@ async function inventarioTexto(args) {
     return `✅ **${r.sku}** ${args.cantidad > 0 ? '+' : ''}${args.cantidad}${args.motivo ? ` (${args.motivo})` : ''}: queda en ${ent(r.stock)}.`;
   }
   if (accion === 'apagar') return apagarInv(args.sku) ? `⏸️ **${normalizarSku(args.sku)}** apagado: las ventas ya no lo descuentan y sus kits quedan sin disponible. Para volver a prenderlo, contalo de nuevo.` : `${normalizarSku(args.sku) || 'Ese SKU'} no estaba activo.`;
-  if (accion === 'kit') {
-    const r = definirKit(args.sku, args.componentes || []);
+  if (accion === 'modo') {
+    if (typeof args.stock_fisico !== 'boolean') return 'Decime si tiene stock físico: stock_fisico=true (físico) o false (dropshipping).';
+    const r = fijarModo(args.sku, args.stock_fisico ? 'fisico' : 'dropshipping');
+    if (r.modo === 'dropshipping') return `☐ **${r.sku}** es **dropshipping**: las ventas no le descuentan stock y su stock en ML no se toca.`;
+    return `☑ **${r.sku}** es **stock físico**. ${r.activa ? 'Ya está contado.' : 'Falta cargar cuánto hay: con una compra (ml_compras accion=cargar) o con un conteo (accion=contar).'}`;
+  }
+  if (accion === 'publicacion') {
+    if (!args.item_id) return 'Decime qué publicación (item_id).';
+    if (!args.sku) return (await vincularPublicacion(args.item_id, null)) ? `⛓️‍💥 ${args.item_id} ya no está atada a mano: vuelve a valer el SKU que tenga cargado en ML.` : 'Esa publicación no estaba atada a mano.';
+    const r = await vincularPublicacion(args.item_id, args.sku);
+    return `🔗 **${r.item_id}** (${r.nickname}) "${r.titulo}" comparte el stock de **${r.sku}**. Es una anotación local: en ML no cambié nada.`;
+  }
+  if (accion === 'importar_kits') {
+    const r = importarKits(leerKitsPF2(args.ruta), { confirmar: args.confirmar === true });
+    const dudosos = r.nuevos.filter((k) => k.aConfirmar);
+    return [`## 🧩 Kits y packs del Product Factory anterior: ${args.confirmar === true ? 'cargados' : 'se cargarían'} ${r.nuevos.length}`,
+      `- Ya estaban definidos (no se tocan): ${r.estaban.length}`,
+      ...(dudosos.length ? [`- Marcados "a confirmar" en el PF2: ${dudosos.map((k) => k.sku).join(', ')}`] : []),
+      ...r.salteados.map((k) => `- ⚠️ ${k.sku}: ${k.motivo}`),
+      '', args.confirmar === true ? 'Todos los componentes quedan en dropshipping hasta que los cuentes o les cargues una compra.' : 'Todavía no guardé nada. Para cargarlos: accion=importar_kits confirmar=true'].join('\n');
+  }
+  if (accion === 'kit' || accion === 'pack') {
+    const r = definirKit(args.sku, args.componentes || [], { pack: accion === 'pack' });
     if (!r.componentes.length) return `🗑️ Kit **${r.sku}** borrado.`;
     return [`✅ Kit **${r.sku}**: ${r.componentes.map((x) => `${x.cantidad} × ${x.sku}`).join(' + ')}`,
-      r.disponible != null ? `Se pueden armar **${ent(r.disponible)}**.` : `Todavía sin disponible: falta el conteo de ${r.faltan.join(', ')}.`].join('\n');
+      r.disponible != null ? `Se pueden armar **${ent(r.disponible)}**.` : r.faltan.length ? `Todavía sin disponible: falta el conteo de ${r.faltan.join(', ')}.` : 'Todos sus componentes son dropshipping: no tiene stock propio que controlar.'].join('\n');
   }
   if (accion === 'vincular') { vincularInv(args.sku, true); return `🔗 **${normalizarSku(args.sku)}** vinculado con MercadoLibre. Mirá qué se escribiría con accion=vista_previa; nada se escribe sin ml_inventario_escribir y tu confirmación.`; }
   if (accion === 'desvincular') return vincularInv(args.sku, false) ? `⛓️‍💥 **${normalizarSku(args.sku)}** desvinculado: su stock ya no se escribe en ML.` : 'Ese SKU no estaba vinculado.';
@@ -182,16 +230,21 @@ async function inventarioTexto(args) {
     if (!es.length) return 'Todavía no se escribió stock en MercadoLibre desde el inventario.';
     return ['## ✍️ Últimas escrituras de stock en ML', ...es.map((x) => `- ${new Date(x.t).toLocaleString('es-AR')} · **${x.item_id}** · ${x.sku} · ${x.antes} → ${x.despues} · ${x.estado}${x.error ? ` (${x.error})` : ''}`)].join('\n');
   }
-  // ver
-  const { unidades, kits } = resumenInv();
+  // ver: lo físico en detalle; lo dropshipping, resumido
+  const todo = resumenInv(), kits = todo.kits.filter((k) => k.vinculado || k.faltan.length || k.disponible != null);
+  const unidades = todo.unidades.filter((u) => u.modo === 'fisico').map((u) => ({ ...u, ...valorDe(u.sku) }));
+  const marca = (x) => (x.auto ? '🔗 ⚡' : x.vinculado ? '🔗' : '');
+  const drop = `_Dropshipping (sin control de stock): ${todo.unidades.length - unidades.length} unidad(es) y ${todo.kits.length - kits.length} kit(s) o pack(s) cargados, y todo lo que no figure acá._`;
+  if (!unidades.length && !kits.length && (todo.unidades.length || todo.kits.length)) return ['# 📦 Inventario propio', '', 'Ningún producto tiene stock físico todavía.', drop].join('\n');
   if (!unidades.length && !kits.length) return 'El inventario está vacío y apagado. Empezá contando una unidad: ml_inventario accion=contar sku=… cantidad=…';
   const l = ['# 📦 Inventario propio'];
-  if (unidades.length) l.push('', '## Unidades', '| SKU | Nombre | Stock | Estado | ML |', '| --- | --- | --- | --- | --- |',
-    ...unidades.map((u) => `| ${u.sku} | ${u.nombre || ''} | ${u.activa ? ent(u.stock) + (u.stock < 0 ? ' ⚠️' : '') : '—'} | ${u.activa ? `activa desde ${new Date(u.desde).toLocaleDateString('es-AR')}` : 'apagada'} | ${u.vinculado ? '🔗' : ''} |`));
+  if (unidades.length) l.push('', '## Unidades', '| SKU | Nombre | Stock | Costo promedio | Vale | Estado | ML |', '| --- | --- | --- | --- | --- | --- | --- |',
+    ...unidades.map((u) => `| ${u.sku} | ${u.nombre || ''} | ${u.activa ? ent(u.stock) + (u.stock < 0 ? ' ⚠️' : '') : '—'} | ${u.promedio == null ? '—' : '$' + ent(u.promedio)} | ${!u.activa || u.valor == null ? '—' : '$' + ent(u.valor)} | ${u.activa ? `activa desde ${new Date(u.desde).toLocaleDateString('es-AR')}` : 'falta contar'} | ${marca(u)} |`),
+    '', `💰 Plata en stock: **$${ent(unidades.reduce((s, u) => s + (u.activa ? u.valor || 0 : 0), 0))}**${unidades.some((u) => u.activa && u.stock > 0 && u.valor == null) ? ' (parcial: hay unidades sin costo)' : ''}`);
   if (kits.length) l.push('', '## Kits', '| Kit | Componentes | Se pueden armar | ML |', '| --- | --- | --- | --- |',
-    ...kits.map((k) => `| ${k.sku} | ${k.componentes.map((x) => `${x.cantidad} × ${x.sku}`).join(' + ')} | ${k.disponible != null ? ent(k.disponible) : `— (falta contar ${k.faltan.join(', ')})`} | ${k.vinculado ? '🔗' : ''} |`));
+    ...kits.map((k) => `| ${k.sku} | ${k.componentes.map((x) => `${x.cantidad} × ${x.sku}${x.modo === 'dropshipping' ? ' (dropshipping)' : ''}`).join(' + ')} | ${k.disponible != null ? ent(k.disponible) : k.faltan.length ? `— (falta contar ${k.faltan.join(', ')})` : '—'} | ${marca(k)} |`));
   if (unidades.some((u) => u.activa && u.stock < 0)) l.push('', '⚠️ Hay stock negativo: se vendió más de lo contado. Recontá esa unidad (accion=contar).');
-  l.push('', 'Las ventas se descuentan con accion=sincronizar_ventas (o solas en la vista previa). 🔗 = vinculado con ML.');
+  l.push('', drop, '', 'Las ventas se descuentan con accion=sincronizar_ventas (o solas en la vista previa). 🔗 = vinculado con ML · ⚡ = baja solo en ML cuando se vende en cualquiera de las cuentas.');
   return l.join('\n');
 }
 
@@ -1976,14 +2029,18 @@ export const TOOLS = [
   },  // ───────────────────────────── Inventario propio (componentes y kits) ─────────────────────────────
   {
     name: 'ml_inventario', title: 'Inventario propio (componentes y kits)', readOnly: true,
-    description: 'Stock propio por SKU, guardado en la base local, para las dos cuentas a la vez. La unidad es un producto suelto o un componente; un kit (SKU KIT-…) se define por sus componentes y su disponible es cuántos se pueden armar. Todo arranca apagado: una unidad se activa con un conteo (accion=contar) y desde ahí las ventas pagadas de todas las cuentas conectadas la descuentan y las canceladas devuelven (accion=sincronizar_ventas; cada orden se descuenta una sola vez). Acciones: ver (default), contar (sku, cantidad, nombre), ajustar (sku, cantidad +/-, motivo), apagar (sku), kit (sku KIT-…, componentes [{sku, cantidad}]; vacío lo borra), vincular / desvincular (sku: el vínculo con ML es opcional por SKU), sincronizar_ventas, vista_previa (stock que se escribiría en cada publicación de ese SKU en las dos cuentas, con la huella para escribir), movimientos (sku), escrituras. Este tool NO escribe en MercadoLibre: para eso está ml_inventario_escribir.',
+    description: 'Stock propio por SKU, guardado en la base local, para las dos cuentas a la vez. La unidad es un producto suelto o un componente; un kit (SKU KIT-…) se define por sus componentes y su disponible es cuántos se pueden armar. Cada producto es de stock físico o dropshipping (accion=modo stock_fisico=true/false); todo arranca como dropshipping: no descuenta y su stock en ML no se toca. En un kit que mezcla, limita solo lo físico. Lo físico se activa con un conteo (accion=contar) o una compra (ml_compras) y desde ahí las ventas pagadas de todas las cuentas conectadas la descuentan y las canceladas devuelven (accion=sincronizar_ventas; cada orden se descuenta una sola vez). Acciones: ver (default), contar (sku, cantidad, nombre), ajustar (sku, cantidad +/-, motivo), apagar (sku), modo (sku, stock_fisico), kit (sku KIT-…, componentes [{sku, cantidad}]; vacío lo borra), pack (igual, para un SKU que no empieza con KIT-), importar_kits (trae los kits del PF2 anterior; sin confirmar=true solo muestra), publicacion (ata item_id a un sku cuando no lo tiene cargado; sin sku la suelta), vincular / desvincular (sku: el vínculo con ML es opcional por SKU), sincronizar_ventas, vista_previa (stock que se escribiría en cada publicación de ese SKU en las dos cuentas, con la huella para escribir), movimientos (sku), escrituras. Este tool NO escribe en MercadoLibre: para eso está ml_inventario_escribir.',
     schema: {
-      accion: z.enum(['ver', 'contar', 'ajustar', 'apagar', 'kit', 'vincular', 'desvincular', 'sincronizar_ventas', 'vista_previa', 'movimientos', 'escrituras']).optional(),
+      accion: z.enum(['ver', 'modo', 'contar', 'ajustar', 'apagar', 'kit', 'pack', 'importar_kits', 'publicacion', 'vincular', 'desvincular', 'sincronizar_ventas', 'vista_previa', 'movimientos', 'escrituras']).optional(),
       sku: z.string().optional().describe('SKU de la unidad o del kit (KIT-…)'),
       cantidad: z.number().int().optional().describe('contar: el stock contado (≥0). ajustar: lo que entra (+) o sale (−)'),
       nombre: z.string().optional().describe('Nombre de la unidad (opcional, al contar)'),
       motivo: z.string().optional().describe('Motivo del ajuste (compra, rotura, regalo…)'),
       componentes: z.array(z.object({ sku: z.string(), cantidad: z.number().int().min(1) })).optional().describe('Componentes del kit con su cantidad por kit'),
+      stock_fisico: z.boolean().optional().describe('modo: true = stock físico, false = dropshipping'),
+      item_id: z.string().optional().describe('publicacion: la publicación a atar al sku (MLA…)'),
+      confirmar: z.boolean().optional().describe('importar_kits: true para guardarlos'),
+      ruta: z.string().optional().describe('importar_kits: carpeta del PF2, si no es la de siempre'),
     },
     async run(args) {
       try { return await inventarioTexto(args); }
@@ -1991,9 +2048,38 @@ export const TOOLS = [
     },
   },
   {
-    name: 'ml_inventario_escribir', title: 'Inventario: escribir el stock en MercadoLibre', readOnly: false,
-    description: 'ESCRIBE en MercadoLibre el stock calculado por el inventario propio en cada publicación de las dos cuentas con ese SKU (o de todos los SKU vinculados). Antes sincroniza las ventas y rearma la vista previa: solo escribe si la huella coincide con la que mostró ml_inventario accion=vista_previa, con confirmar=true y palabra="STOCK" (pedíselas al vendedor después de mostrarle la vista previa). Guarda un respaldo local del stock anterior, escribe y vuelve a leer cada publicación para verificar. Las publicaciones con variantes no se tocan.',
+    name: 'ml_compras', title: 'Compras de mercadería', readOnly: true,
+    description: 'Registro local de compras de mercadería: fecha, proveedor, cantidad, costo por unidad o total, comprobante, flete y otros costos. accion=cargar: con stock_fisico=true suma las unidades al inventario compartido por las dos cuentas (y pasa el producto a stock físico); con false solo la registra (dropshipping). Un producto: sku + cantidad + (costo_unitario o total); varios: items. Calcula el costo real por unidad con IVA y otros costos repartidos; actualizar_costo=true lo guarda como costo del SKU para la rentabilidad (preguntale al vendedor). accion=ver (default): historial, con lo que queda de cada compra. accion=anular id=…: deshace una compra cargada mal. No escribe en MercadoLibre.',
     schema: {
+      accion: z.enum(['ver', 'cargar', 'anular']).optional(),
+      sku: z.string().optional().describe('cargar: el producto comprado. ver: filtra por SKU'),
+      cantidad: z.number().int().optional(),
+      costo_unitario: z.number().optional().describe('Precio por unidad como figura en la compra'),
+      total: z.number().optional().describe('Total de ese producto (alternativa a costo_unitario), sin otros_costos'),
+      nombre: z.string().optional(),
+      items: z.array(z.object({ sku: z.string(), cantidad: z.number().int(), costo_unitario: z.number().optional(), total: z.number().optional(), nombre: z.string().optional(), stock_fisico: z.boolean().optional() })).optional().describe('Varios productos en la misma compra'),
+      stock_fisico: z.boolean().optional().describe('true: suma al stock. false: dropshipping, solo registra'),
+      proveedor: z.string().optional(),
+      fecha: z.string().optional().describe('AAAA-MM-DD; sin fecha, hoy'),
+      comprobante: z.enum(COMPROBANTES).optional().describe('A, BC (B o C) o NONE (sin factura)'),
+      iva_incluido: z.boolean().optional().describe('Factura A: si el precio pasado ya incluye el IVA'),
+      iva_pct: z.number().optional().describe('IVA de la compra (21 por defecto)'),
+      otros_costos: z.number().optional().describe('Flete y demás de toda la compra; se reparte entre los productos'),
+      nota: z.string().optional(),
+      actualizar_costo: z.boolean().optional().describe('true: guarda el costo real como costo del SKU'),
+      id: z.number().int().optional().describe('anular: número de compra'),
+      limite: z.number().int().optional().describe('ver: cuántas compras (20)'),
+    },
+    async run(args) {
+      try { return comprasTexto(args); }
+      catch (e) { if (e instanceof InventarioError) return '⚠️ ' + e.message; throw e; }
+    },
+  },
+  {
+    name: 'ml_inventario_escribir', title: 'Inventario: escribir el stock en MercadoLibre', readOnly: false,
+    description: 'ESCRIBE en MercadoLibre el stock calculado por el inventario propio en cada publicación de las dos cuentas con ese SKU (o de todos los SKU vinculados). Antes sincroniza las ventas y rearma la vista previa: solo escribe si la huella coincide con la que mostró ml_inventario accion=vista_previa, con confirmar=true y palabra="STOCK" (pedíselas al vendedor después de mostrarle la vista previa). Guarda un respaldo local del stock anterior, escribe y vuelve a leer cada publicación para verificar. Las publicaciones con variantes no se tocan. Con automatico=true y sku (más confirmar=true y palabra="STOCK") deja ese SKU en automático: mientras el equipo esté corriendo, cada venta en una cuenta BAJA sola el stock en las demás publicaciones; nunca lo sube. automatico=false lo apaga.',
+    schema: {
+      automatico: z.boolean().optional().describe('true: prende la baja automática de ese sku. false: la apaga'),
       sku: z.string().optional().describe('Un SKU; sin sku, todos los vinculados'),
       confirmar: z.boolean().optional().describe('true para escribir (solo con OK explícito del vendedor)'),
       palabra: z.string().optional().describe('La palabra STOCK, escrita por el vendedor'),
@@ -2001,6 +2087,20 @@ export const TOOLS = [
     },
     async run(args) {
       try {
+        if (typeof args.automatico === 'boolean') {
+          const k = normalizarSku(args.sku);
+          if (!k) return 'Decime qué SKU (sku).';
+          if (!args.automatico) return fijarAutomatico(k, false) ? `⚡ Automático apagado para **${k}**.` : `**${k}** no estaba en automático.`;
+          if (args.confirmar !== true || String(args.palabra || '').trim().toUpperCase() !== 'STOCK') {
+            const p = await planStock({ sku: k });
+            return [textoPlan(p), '', `No prendí nada. En automático, cada venta de **${k}** en cualquiera de las cuentas baja el stock en todas sus publicaciones sin volver a preguntar. Para prenderlo: ml_inventario_escribir sku=${k} automatico=true confirmar=true palabra="STOCK"`].join('\n');
+          }
+          fijarAutomatico(k, true, { palabra: args.palabra });
+          const r = await bajarAutomatico({ forzar: true });
+          return [`⚡ **${k}** en automático: si se vende en una cuenta, baja en la otra. Se controla cada minuto mientras el equipo esté corriendo (Claude abierto o el servicio 24/7).`,
+            ...(r?.resultados || []).map((x) => `- ${x.estado === 'verificada' ? '✅' : '⚠️'} ${x.item_id} (${x.nickname}) · ${x.sku} · ${x.antes} → ${x.despues}${x.error ? ` · ${x.error}` : ''}`), ...(r?.errores || []).map((e) => `- ⚠️ ${e}`),
+            'Las subas de stock (compras, devoluciones) se siguen escribiendo con la vista previa.'].join('\n');
+        }
         const sync = await sincronizarVentas();
         if (args.confirmar !== true || String(args.palabra || '').trim().toUpperCase() !== 'STOCK' || !args.huella) {
           const plan = await planStock({ sku: args.sku });

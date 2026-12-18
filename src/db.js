@@ -88,7 +88,21 @@ CREATE TABLE IF NOT EXISTS inv_escrituras (
   id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, cuenta TEXT, item_id TEXT, sku TEXT,
   antes INTEGER, despues INTEGER, leido INTEGER, estado TEXT NOT NULL, error TEXT, respaldo TEXT
 );
+-- Publicaciones atadas a mano a un SKU (las que no lo tienen cargado, o tienen otro)
+CREATE TABLE IF NOT EXISTS inv_publicaciones (item_id TEXT PRIMARY KEY, sku TEXT NOT NULL, cuenta TEXT NOT NULL, t INTEGER NOT NULL);
+-- Compras de mercadería (src/compras.js)
+CREATE TABLE IF NOT EXISTS inv_compras (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, creada INTEGER NOT NULL, proveedor TEXT, comprobante TEXT,
+  iva_incluido INTEGER, iva_pct REAL, otros REAL NOT NULL DEFAULT 0, total REAL NOT NULL, nota TEXT, firma TEXT, anulada INTEGER
+);
+CREATE TABLE IF NOT EXISTS inv_compra_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, compra INTEGER NOT NULL, sku TEXT NOT NULL, cantidad INTEGER NOT NULL CHECK (cantidad > 0),
+  unitario REAL NOT NULL, costo REAL NOT NULL, costo_ri REAL, fisico INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inv_compra_sku ON inv_compra_items(sku);
 `;
+// Columnas agregadas después: las bases que ya existían las reciben al abrir
+const COLUMNAS = [['inv_unidades', 'modo', 'TEXT'], ['inv_vinculos', 'auto', 'INTEGER NOT NULL DEFAULT 0']];
 
 /** Devuelve la conexión (o null si este Node no trae SQLite). Una por proceso y por carpeta. */
 export function db() {
@@ -102,6 +116,10 @@ export function db() {
   const c = new DatabaseSync(ruta);
   c.exec('PRAGMA busy_timeout = 8000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
   c.exec(ESQUEMA);
+  for (const [tabla, columna, tipo] of COLUMNAS) {
+    const falta = () => !c.prepare(`PRAGMA table_info(${tabla})`).all().some((x) => x.name === columna);
+    if (falta()) { try { c.exec(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`); } catch (e) { if (falta()) throw e; } } // otro proceso pudo agregarla recién
+  }
   if (nueva) { try { fs.chmodSync(ruta, 0o600); } catch {} }
   conexion = c; rutaAbierta = ruta; motivo = null;
   limpiarViejo();
