@@ -542,12 +542,12 @@ export const OFICIOS = {
     async foto(c, t, sitio) {
       const me = await c.get('/users/me');
       const vendidos = ventasPorItem(await ordenesPagas(c, me.id, Date.now() - 30 * 86400000)).filter((x) => x.id).slice(0, Number(process.env.ML_RENTABILIDAD_MAX || 40));
-      const negocio = saberDe('__negocio__');
+      const negocio = saberDe('__negocio__', null, me.id);
       const items = {}, cache = new Map();
       for (const x of vendidos) {
         let b; try { b = await c.get(`/items/${x.id}`); } catch { continue; }
         const sku = skuDeItem(b) || x.sku; if (sku) vincularSku(x.id, sku);
-        const sabido = saberDe(x.id, sku);
+        const sabido = saberDe(x.id, sku, me.id);
         const base = { titulo: b.title || x.titulo, precio: b.price, u: x.u, ...(sku ? { sku } : {}) };
         if (sabido.costo == null) { items[x.id] = { ...base, sinCosto: true }; continue; }
         const fee = await comisionML(c, sitio, b.price, b.listing_type_id || 'gold_special', cache);
@@ -763,7 +763,7 @@ export const OFICIOS = {
       const me = await c.get('/users/me');
       const items = await estadoCatalogo(c, me.id);
       for (const [id, x] of Object.entries(items)) { // ¿a precio ganador todavía ganás? (comisión aproximada 14%)
-        const s = saberDe(id);
+        const s = saberDe(id, null, me.id);
         if (x.ganador && s.costo != null) { const r = rentabilidadDe({ precio: x.ganador, costo: s.costo, impuestos_pct: s.impuestos_pct ?? 0, envio: s.costo_envio ?? 0 }); x.margenGanador = Math.round(r.margen * 10) / 10; x.gananciaGanador = Math.round(r.ganancia); }
       }
       return { items };

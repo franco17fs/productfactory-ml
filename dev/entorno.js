@@ -139,7 +139,11 @@ export function crearMockMeli() {
     const r = (req.usuario === 888 && activos888) || itemsPorEstado[req.query.status || 'active'] || [];
     res.json({ paging: { total: r.length }, results: r });
   });
-  app.get('/items', auth, (req, res) => res.json(String(req.query.ids).split(',').map((id) => ({ code: 200, body: { id, title: 'Producto ' + id, price: 42000, currency_id: 'ARS', available_quantity: 10, sold_quantity: 55, status: 'active', permalink: 'https://articulo.mercadolibre.com.ar/' + id, catalog_listing: id === 'MLA111', ...(mercado.items?.[id] || {}) } }))));
+  // Como ML desde octubre 2026: el multiget viejo está dado de baja y /items/bulk pide body.campo, hasta 20
+  app.get('/items', auth, (_q, res) => res.status(403).json({ message: 'Resource deprecated - client no longer allowed to consume this resource' }));
+  app.get('/items/bulk', auth, (req, res) => String(req.query.ids).split(',').length > 20 ? res.status(400).json({ message: 'máximo 20 ids' })
+    : req.query.attributes && !String(req.query.attributes).split(',').every((a) => a === 'status_code' || a.startsWith('body.')) ? res.status(400).json({ message: 'attributes inválidos' })
+    : res.json(String(req.query.ids).split(',').map((id) => ({ id, status_code: 200, body: { id, title: 'Producto ' + id, price: 42000, currency_id: 'ARS', available_quantity: 10, sold_quantity: 55, status: 'active', permalink: 'https://articulo.mercadolibre.com.ar/' + id, catalog_listing: id === 'MLA111', ...(mercado.items?.[id] || {}) } }))));
   app.get('/items/:id', auth, (req, res) => res.json({ ...itemMLA111, id: req.params.id, title: 'Producto ' + req.params.id, ...(mercado.items?.[req.params.id] || {}) }));
   app.get('/items/:id/description', auth, (req, res) => res.json({ plain_text: descripciones[req.params.id] ?? 'Descripción original del producto.' }));
   app.put('/items/:id/description', auth, (req, res) => {
@@ -1177,6 +1181,26 @@ async function pruebas() {
     if (deTrab('contabilidad', r2).includes('hasta hoy')) throw new Error('repitió el resumen del mes');
     contiene(await T.run({ accion: 'resultados', trabajador: 'Carmen' }), 'Contadora', 'Facturación', '− Comisiones de MercadoLibre', '= Resultado neto', 'Mes anterior');
     void r;
+  });
+  await caso('impuestos por cuenta: cuota fija mensual de una tienda, sin tocar el % de las otras', async () => {
+    const cer = await import('../src/cerebro.js'), neg = await import('../src/negocio.js'), fsp = await import('node:fs');
+    const antes = fsp.readFileSync(cer.RUTA_CEREBRO, 'utf8');
+    try {
+      const C = tool('ml_cerebro'), cta = new (await import('../src/meli.js')).MeliClient().cuenta();
+      contiene(await C.run({ accion: 'guardar', item_id: 'MLA111', impuesto_fijo_mensual: 5000 }), 'no de un producto');
+      contiene(await C.run({ accion: 'guardar', impuesto_fijo_mensual: 4321.5 }), cta.nickname, '0%', 'fijos por mes');
+      if (cer.fiscalDe(cta.user_id).pct !== 0 || cer.fiscalDe(cta.user_id).fijo !== 4321.5) throw new Error('no guardó la cuota');
+      if (cer.fiscalDe(424242).pct !== 10 || cer.fiscalDe(424242).fijo !== null) throw new Error('se contagió a otra cuenta');
+      if (cer.leerCerebro().negocio.impuestos_pct !== 10) throw new Error('pisó el % del negocio');
+      const c = { get: async (r) => (r === '/orders/search' ? { results: [], paging: { total: 0 } } : {}) };
+      const m = neg.inicioDeMes(), mes = await neg.resumenContable(c, cta.user_id, m, Date.now(), { conAds: false });
+      if (Math.abs(mes.impuestos - 4321.5) > 0.01) throw new Error('el mes en curso no lleva la cuota entera: ' + mes.impuestos);
+      const sem = await neg.resumenContable(c, cta.user_id, m + 86400000, m + 8 * 86400000, { conAds: false });
+      if (Math.abs(sem.impuestos - 4321.5 * 7 / 30.4) > 0.01) throw new Error('no prorrateó la semana: ' + sem.impuestos);
+      contiene(await tool('ml_numeros').run({}), 'Impuestos (cuota fija mensual)');
+      contiene(await C.run({ accion: 'guardar', cuenta: String(cta.user_id), impuestos_pct: 3 }), '3%', 'fijos por mes');
+      contiene(await C.run({ accion: 'ver' }), 'Impuestos de la cuenta');
+    } finally { fsp.writeFileSync(cer.RUTA_CEREBRO, antes); }
   });
   await caso('Jefe: reparte el objetivo entre los trabajadores que corresponden y arma el plan en orden', async () => {
     const J = tool('ml_jefe');

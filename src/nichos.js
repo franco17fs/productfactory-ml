@@ -45,7 +45,7 @@ export async function muestraDeMercado(c, sitio, { q, categoria, muestra = 100 }
   const det = {};
   for (let i = 0; i < ids.length; i += 20) {
     try {
-      const m = await c.get('/items', { ids: ids.slice(i, i + 20).join(','), attributes: 'id,date_created,start_time,sold_quantity,seller_id,price,official_store_id,catalog_product_id,listing_type_id' });
+      const m = await c.items(ids.slice(i, i + 20), 'id,date_created,start_time,sold_quantity,seller_id,price,official_store_id,catalog_product_id,listing_type_id');
       for (const r of Array.isArray(m) ? m : []) if (r?.code === 200 && r.body?.id) det[r.body.id] = r.body;
     } catch {}
   }

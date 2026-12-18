@@ -23,7 +23,7 @@ export async function stockDias(c, sellerId, { maximo = 100 } = {}) {
   for (let i = 0; i < ids.length; i += 20) {
     const lote = ids.slice(i, i + 20);
     let det = [];
-    try { det = await c.get('/items', { ids: lote.join(','), attributes: 'id,title,available_quantity,status,shipping,price' }); } catch { continue; }
+    try { det = await c.items(lote, 'id,title,available_quantity,status,shipping,price'); } catch { continue; }
     for (const d of Array.isArray(det) ? det : []) {
       const b = d.body; if (!b?.id) continue;
       const u30 = vendidos.get(b.id) || 0, porDia = u30 / 30;
@@ -84,7 +84,7 @@ export async function estadoCatalogo(c, sellerId, { maximo = 30 } = {}) {
   const ids = r.results || [];
   const out = {};
   for (let i = 0; i < ids.length && Object.keys(out).length < maximo; i += 20) {
-    let det = []; try { det = await c.get('/items', { ids: ids.slice(i, i + 20).join(','), attributes: 'id,title,catalog_listing,price' }); } catch { continue; }
+    let det = []; try { det = await c.items(ids.slice(i, i + 20), 'id,title,catalog_listing,price'); } catch { continue; }
     for (const d of Array.isArray(det) ? det : []) {
       const b = d.body; if (!b?.catalog_listing) continue;
       try {
@@ -110,7 +110,7 @@ export async function moderadas(c, sellerId) {
     let ids = [];
     try { ids = (await c.get(`/users/${sellerId}/items/search`, { status: estado, limit: 50 })).results || []; } catch { continue; }
     for (let i = 0; i < ids.length; i += 20) {
-      let det = []; try { det = await c.get('/items', { ids: ids.slice(i, i + 20).join(','), attributes: 'id,title,status,sub_status,tags' }); } catch { continue; }
+      let det = []; try { det = await c.items(ids.slice(i, i + 20), 'id,title,status,sub_status,tags'); } catch { continue; }
       for (const d of Array.isArray(det) ? det : []) {
         const b = d.body; if (!b?.id) continue;
         const motivos = [...(b.sub_status || []), ...(b.tags || []).filter((t) => ['poor_quality_thumbnail', 'moderation_penalty'].includes(t))].filter((m) => m !== 'out_of_stock');

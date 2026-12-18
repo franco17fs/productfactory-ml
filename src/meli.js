@@ -214,6 +214,19 @@ export class MeliClient {
   put(ruta, body) { return this.pedir('PUT', ruta, { body }); }
   del(ruta) { return this.pedir('DELETE', ruta, {}); }
 
+  // Varias publicaciones juntas, de a 20. ML retiró /items?ids= (octubre 2026, responde 403
+  // "Resource deprecated"): ahora es /items/bulk, con los campos como body.campo y status_code
+  // en lugar de code. Devuelve [{ code, body }], la forma que usa el resto del código.
+  async items(ids, campos) {
+    const attributes = campos ? campos.split(',').map((x) => 'body.' + x.trim()).join(',') + ',status_code' : undefined;
+    const out = [];
+    for (let i = 0; i < ids.length; i += 20) {
+      const r = await this.get('/items/bulk', { ids: ids.slice(i, i + 20).join(','), attributes });
+      for (const x of Array.isArray(r) ? r : []) out.push({ code: x.status_code ?? x.code ?? (x.body?.id ? 200 : undefined), body: x.body });
+    }
+    return out;
+  }
+
   // Subida multipart (clips): fetch arma el boundary solo, sin Content-Type manual
   async postMultipart(ruta, form) {
     const hacer = async (tk) => fetch(API + ruta, {

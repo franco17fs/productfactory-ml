@@ -63,15 +63,35 @@ export function guardarCerebro(d) {
 
 // Datos de un producto con herencia: el costo sale del SKU (compartido por todas sus publicaciones)
 // y si no, del producto; impuestos y envío, del negocio si el producto no tiene propios.
-export function saberDe(itemId, sku) {
+export function saberDe(itemId, sku, cuenta) {
   const d = leerCerebro();
   const p = (itemId && Object.prototype.hasOwnProperty.call(d.productos || {}, itemId) ? d.productos[itemId] : null) || {};
   const k = normalizarSku(sku) || p.sku || null;
   const s = deSku(d, k);
-  const r = { ...p, impuestos_pct: p.impuestos_pct ?? d.negocio?.impuestos_pct, costo_envio: p.costo_envio ?? d.negocio?.costo_envio };
+  const r = { ...p, impuestos_pct: p.impuestos_pct ?? fiscalDe(cuenta, d).pct ?? undefined, costo_envio: p.costo_envio ?? d.negocio?.costo_envio };
   if (k) r.sku = k;
   if (s?.costo != null) { r.costo = s.costo; if (p.costo == null || s.de !== itemId) r.costoDelSku = { sku: k, de: s.de }; }
   return r;
+}
+
+// Impuestos de una cuenta: cada tienda puede tener su régimen (una monotributo, otra responsable inscripto).
+// pct = % sobre la venta; fijo = monto por mes (cuota de monotributo). Con fijo y sin % propio, el % es 0:
+// no hereda el del negocio. Sin datos de la cuenta, vale el % del negocio (null = sin cargar).
+export function fiscalDe(cuenta, d = leerCerebro()) {
+  const k = String(cuenta ?? '');
+  const c = (/^\d+$/.test(k) && d.cuentas?.[k]) || {};
+  const fijo = c.impuesto_fijo_mensual ?? null;
+  return { fijo, pct: c.impuestos_pct ?? (fijo != null ? 0 : d.negocio?.impuestos_pct ?? null) };
+}
+export function aprenderFiscal(cuenta, datos) {
+  const k = String(cuenta ?? '');
+  if (!/^\d+$/.test(k)) throw new Error('Cuenta inválida.');
+  const d = leerCerebro();
+  d.cuentas = d.cuentas || {};
+  const c = (d.cuentas[k] = d.cuentas[k] || {});
+  for (const campo of ['impuestos_pct', 'impuesto_fijo_mensual']) if (datos[campo] != null) c[campo] = datos[campo];
+  c.actualizado = Date.now();
+  guardarCerebro(d);
 }
 
 /** Costo guardado para un SKU (o null). */

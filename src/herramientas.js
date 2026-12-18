@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { MeliClient, MeliError, listarCuentas, urlDeAutorizacion, canjearCode, borrarCuenta, fijarPredeterminada } from './meli.js';
 import { VERSION, chequearActualizacion } from './version.js';
-import { leerCerebro, saberDe, aprender, olvidar, normalizarSku, skuDeItem, vincularSku, costoDeSku, publicacionesDeSku } from './cerebro.js';
+import { leerCerebro, saberDe, aprender, olvidar, normalizarSku, skuDeItem, vincularSku, costoDeSku, publicacionesDeSku, fiscalDe, aprenderFiscal } from './cerebro.js';
 import { leerPF2, compararConCerebro, aplicarAlCerebro } from './importar_pf2.js';
 import { armarResultados, resultadosEnMarkdown, conectarDrive, desconectarDrive, configDrive, claveDrive, exportarADrive, detectarCarpetaDrive, CARPETA_NOMBRE } from './resultados.js';
 import { auditarItem } from './auditoria.js';
@@ -90,7 +90,7 @@ async function barridoMejorador(args) {
     ids = ids.slice(0, maximo);
     const filas = [];
     for (let k = 0; k < ids.length; k += 20) {
-      let lote = []; try { lote = await c.get('/items', { ids: ids.slice(k, k + 20).join(',') }); } catch {}
+      let lote = []; try { lote = await c.items(ids.slice(k, k + 20)); } catch {}
       for (const r of Array.isArray(lote) ? lote : []) {
         const b = r?.body; if (!b?.id) continue;
         let desc = ''; try { desc = (await c.get(`/items/${b.id}/description`)).plain_text || ''; } catch {}
@@ -375,7 +375,7 @@ export const TOOLS = [
       const busqueda = await c.get(`/users/${id}/items/search`, { status: args.estado, limit: args.limite ?? 20 });
       const ids = busqueda.results || [];
       if (!ids.length) return 'No hay publicaciones con ese filtro.';
-      const detalle = await c.get('/items', { ids: ids.join(','), attributes: 'id,title,price,currency_id,available_quantity,sold_quantity,status,permalink,catalog_listing' });
+      const detalle = await c.items(ids, 'id,title,price,currency_id,available_quantity,sold_quantity,status,permalink,catalog_listing');
       const filas = (Array.isArray(detalle) ? detalle : []).map((d) => d.body).filter(Boolean)
         .map((b) => `- **${b.id}** · ${b.title} · ${money(b.price, b.currency_id)} · stock ${b.available_quantity} · vendidos ${b.sold_quantity} · ${b.status}${b.catalog_listing ? ' · catálogo' : ''}`);
       return `## Publicaciones (${busqueda.paging?.total ?? ids.length} en total)\n` + filas.join('\n');
@@ -945,7 +945,7 @@ export const TOOLS = [
         `| Facturación (${r.ordenes} ventas · ${r.unidades} u.) | ${d(r.bruto)}${vs(r.bruto, prev.bruto)} |`,
         `| − Comisiones de MercadoLibre${r.comisionEstimada ? ' (algunas estimadas en 14%)' : ''} | −${d(r.comisiones)} |`,
         `| − Publicidad (Product Ads) | ${r.ads == null ? '_sin Product Ads_' : '−' + d(r.ads)} |`,
-        `| − Impuestos${r.impuestosPct != null ? ` (${r.impuestosPct}%)` : ''} | ${r.impuestos == null ? '_sin cargar_' : '−' + d(r.impuestos)} |`,
+        `| − Impuestos${r.impuestosDetalle ? ` (${r.impuestosDetalle})` : ''} | ${r.impuestos == null ? '_sin cargar_' : '−' + d(r.impuestos)} |`,
         `| − Costo de mercadería | −${d(r.costoMercaderia)} |`,
         `| − Envíos a cargo | −${d(r.envios)} |`,
         `| **= Resultado neto** | **${d(r.neto)}** (${r.margen.toFixed(1)}%) |`, '',
@@ -1084,7 +1084,8 @@ export const TOOLS = [
       accion: z.enum(['guardar', 'ver', 'olvidar']).describe('guardar conocimiento, ver lo que sabe, u olvidar un producto'),
       item_id: z.string().optional().describe('Producto (MLA...) o SKU. Sin item_id, el dato es del negocio entero'),
       costo: z.number().min(0).optional().describe('Costo del producto'),
-      impuestos_pct: z.number().min(0).max(60).optional().describe('% de impuestos sobre la venta'),
+      impuestos_pct: z.number().min(0).max(60).optional().describe('% de impuestos sobre la venta. Con `cuenta` y sin item_id vale solo para esa cuenta'),
+      impuesto_fijo_mensual: z.number().min(0).optional().describe('Impuesto fijo por mes en $, ej. la cuota del monotributo. Es de una cuenta (`cuenta`, o la predeterminada), no de un producto; si no hay impuestos_pct de esa cuenta, su % queda en 0'),
       costo_envio: z.number().min(0).optional().describe('Costo de envío por unidad a cargo del vendedor'),
       medidas: z.string().optional().describe('Medidas reales, ej "27 cm alto, 8,5 cm diámetro, 480 g"'),
       incluye: z.string().optional().describe('Qué incluye el paquete, separado por comas'),
@@ -1096,6 +1097,18 @@ export const TOOLS = [
         const { accion, item_id, ...datos } = args;
         if (!Object.values(datos).some((v) => v !== undefined)) return 'Decime qué guardar: costo, impuestos_pct, costo_envio, medidas, incluye o una nota.';
         delete datos.cuenta;
+        if (datos.impuesto_fijo_mensual != null && item_id) return 'impuesto_fijo_mensual es de la cuenta, no de un producto: guardalo sin item_id.';
+        // Impuestos de una cuenta puntual: no se mezclan con los de las otras tiendas
+        if (!item_id && (datos.impuesto_fijo_mensual != null || (args.cuenta && datos.impuestos_pct != null))) {
+          const cta = cliente(args).cuenta();
+          aprenderFiscal(cta.user_id, datos);
+          delete datos.impuesto_fijo_mensual; delete datos.impuestos_pct;
+          const f = fiscalDe(cta.user_id);
+          const linea = `🧠 Impuestos de **${cta.nickname}** guardados: ${f.pct ?? 0}% sobre la venta${f.fijo != null ? ` + ${money(f.fijo)} fijos por mes` : ''}. Valen solo para esa cuenta.`;
+          const resto = Object.keys(datos).filter((k) => datos[k] !== undefined);
+          if (resto.length) aprender(null, datos);
+          return linea + (resto.length ? ` También guardé del negocio: ${resto.join(', ')}.` : '');
+        }
         // ¿Es una publicación (MLA123…) o un SKU? A la publicación le buscamos su SKU para compartir el costo.
         const esItem = item_id && /^M[A-Z]{2}\d+$/i.test(item_id.trim());
         let sku = null;
@@ -1132,6 +1145,7 @@ export const TOOLS = [
       const neg = [];
       if (d.negocio.impuestos_pct != null) neg.push(`- Impuestos del negocio: ${d.negocio.impuestos_pct}%`);
       if (d.negocio.costo_envio != null) neg.push(`- Envío por unidad (default): ${dinero(d.negocio.costo_envio)}`);
+      for (const id of Object.keys(d.cuentas || {})) { const f = fiscalDe(id, d); neg.push(`- Impuestos de la cuenta ${id}: ${f.pct ?? 0}%${f.fijo != null ? ` + ${money(f.fijo)} fijos por mes` : ''}`); }
       for (const n of d.negocio.notas || []) neg.push(`- 📝 ${n.texto}`);
       return `# 🧠 El cerebro del conector\n\n## Negocio\n` + (neg.length ? neg.join('\n') : '- (nada guardado todavía)') +
         `\n\n## Productos con datos (${prods.length})\n` + (prods.length ? prods.map((id) => {
@@ -1246,11 +1260,12 @@ export const TOOLS = [
         sku = skuDeItem(b); if (sku) vincularSku(args.item_id, sku);
       }
       // 🧠 El cerebro completa lo que el usuario no pasó, y aprende lo que sí pasó (el costo, por SKU)
-      const sabido = args.item_id ? saberDe(args.item_id, sku) : saberDe('__negocio__');
+      const idCuenta = c.cuenta().user_id;
+      const sabido = args.item_id ? saberDe(args.item_id, sku, idCuenta) : saberDe('__negocio__', null, idCuenta);
       const memoria = [];
       let costoFinal = args.costo, impuestosFinal = args.impuestos_pct, envioFinal = args.costo_envio;
       if (costoFinal == null && sabido.costo != null) { costoFinal = sabido.costo; memoria.push(`costo ${'$ ' + Number(sabido.costo).toLocaleString('es-AR')} ${sabido.costoDelSku ? `del SKU ${sabido.costoDelSku.sku}${sabido.costoDelSku.de && sabido.costoDelSku.de !== args.item_id && sabido.costoDelSku.de !== sabido.costoDelSku.sku ? ` (cargado en ${sabido.costoDelSku.de})` : ''}` : 'guardado'}`); }
-      if (impuestosFinal == null && sabido.impuestos_pct != null) { impuestosFinal = sabido.impuestos_pct; memoria.push(`impuestos ${sabido.impuestos_pct}% guardados`); }
+      if (impuestosFinal == null && sabido.impuestos_pct != null) { impuestosFinal = sabido.impuestos_pct; const f = fiscalDe(idCuenta).fijo; memoria.push(`impuestos ${sabido.impuestos_pct}% guardados${f != null ? ` (la cuota fija de ${money(f)} por mes no se reparte por unidad: va en ml_numeros)` : ''}`); }
       if (envioFinal == null && sabido.costo_envio != null) { envioFinal = sabido.costo_envio; memoria.push(`envío ${'$ ' + Number(sabido.costo_envio).toLocaleString('es-AR')} guardado`); }
       const faltan = [];
       if (!precio) faltan.push('el **precio de venta** (o pasame el item_id y lo traigo)');
@@ -1345,7 +1360,7 @@ export const TOOLS = [
       const lista = await c.get(`/users/${id}/items/search`, { status: 'active', limit: 10 });
       const ids = (lista.results || []).slice(0, 10);
       if (!ids.length) return 'No hay publicaciones activas para revisar.';
-      const multi = await c.get('/items', { ids: ids.join(',') });
+      const multi = await c.items(ids);
       const filas = [];
       let sinNada = [];
       for (const mres of multi) {
@@ -1778,7 +1793,7 @@ export const TOOLS = [
         const ids = (hl.content || []).filter((x) => x.type === 'ITEM').slice(0, 20);
         let detalles = {};
         if (ids.length) {
-          const multi = await c.get('/items', { ids: ids.map((x) => x.id).join(',') });
+          const multi = await c.items(ids.map((x) => x.id));
           for (const m of multi) if (m.code === 200) detalles[m.body.id] = m.body;
         }
         const filas = ids.map((x) => {
@@ -1853,7 +1868,7 @@ export const TOOLS = [
       // ¿Cierran los números? (con una sola búsqueda y costo)
       let numeros = null;
       if (args.costo != null && analisis.length === 1 && analisis[0].a.precios.mediana) {
-        const neg = saberDe('__negocio__'), cache = new Map(), a = analisis[0].a;
+        const neg = saberDe('__negocio__', null, c.cuenta().user_id), cache = new Map(), a = analisis[0].a;
         const calc = async (precio) => { const f = await comisionML(c, sitio, precio, 'gold_special', cache); return { precio, ...rentabilidadDe({ precio, pct: f.pct, fijo: f.fijo, costo: args.costo, impuestos_pct: neg.impuestos_pct ?? 0, envio: args.costo_envio ?? 0 }) }; };
         numeros = { p25: await calc(a.precios.p25), med: await calc(a.precios.mediana), impuestos: neg.impuestos_pct };
         a.puntaje = Math.max(0, Math.min(100, a.puntaje + (numeros.p25.margen >= 20 ? 10 : numeros.p25.margen >= 10 ? 5 : numeros.med.ganancia <= 0 ? -25 : 0)));

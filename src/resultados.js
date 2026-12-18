@@ -175,7 +175,7 @@ export function armarResultados(d = leerEquipo()) {
         const r = (n) => (n == null ? 'sin cargar' : '$ ' + Math.round(n).toLocaleString('es-AR'));
         filas.push(['Facturación', r(m.bruto), r(a.bruto)], ['Ventas (órdenes)', m.ordenes, a.ordenes], ['Unidades', m.unidades, a.unidades],
           ['− Comisiones de MercadoLibre' + (m.comisionEstimada ? ' (estimadas)' : ''), r(m.comisiones), r(a.comisiones)], ['− Publicidad', r(m.ads), '—'],
-          ['− Impuestos' + (m.impuestosPct != null ? ` (${m.impuestosPct}%)` : ''), r(m.impuestos), r(a.impuestos)], ['− Costo de mercadería', r(m.costoMercaderia), r(a.costoMercaderia)],
+          ['− Impuestos' + (m.impuestosDetalle ? ` (${m.impuestosDetalle})` : m.impuestosPct != null ? ` (${m.impuestosPct}%)` : ''), r(m.impuestos), r(a.impuestos)], ['− Costo de mercadería', r(m.costoMercaderia), r(a.costoMercaderia)],
           ['− Envíos a cargo', r(m.envios), r(a.envios)], ['= Resultado neto' + (m.parcial ? ' (parcial)' : ''), r(m.neto), r(a.neto)], ['Margen neto %', Math.round(m.margen * 10) / 10, a.bruto ? Math.round(a.margen * 10) / 10 : '—']);
         destacado = `${m.nombre}: neto ≈ $ ${Math.round(m.neto).toLocaleString('es-AR')} sobre $ ${Math.round(m.bruto).toLocaleString('es-AR')} facturados${m.parcial ? ' (parcial: faltan costos o impuestos en el cerebro)' : ''}`;
       }

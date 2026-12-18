@@ -3,7 +3,7 @@
 // los costos e impuestos que el vendedor guardó en el cerebro. Lo que no se sabe, no se inventa:
 // se informa como "sin costo cargado" y el resultado se marca como parcial.
 
-import { saberDe, skuDeOrden } from './cerebro.js';
+import { saberDe, skuDeOrden, fiscalDe } from './cerebro.js';
 
 const DIA = 86400000;
 const iso = (d) => new Date(d).toISOString();
@@ -158,8 +158,12 @@ export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { 
     if (sabido.costo != null) costoMercaderia += sabido.costo * x.u; else { uSinCosto += x.u; sinCosto.push(x.titulo); }
     if (sabido.costo_envio != null) envios += sabido.costo_envio * x.u;
   }
-  const impuestosPct = negocio.impuestos_pct ?? null;
-  const impuestos = impuestosPct != null ? (bruto * impuestosPct) / 100 : null;
+  // La cuota fija (monotributo) va entera en un mes calendario, aunque esté en curso; en otros períodos, prorrateada
+  const { pct: impuestosPct, fijo: cuota } = fiscalDe(sellerId);
+  const enUnMes = desde === inicioDeMes(desde) && hasta <= inicioDeMes(desde, 1);
+  const impuestoFijo = cuota == null ? null : enUnMes ? cuota : (cuota * (hasta - desde)) / (30.4 * DIA);
+  const impuestos = impuestosPct != null ? (bruto * impuestosPct) / 100 + (impuestoFijo ?? 0) : null;
+  const impuestosDetalle = [impuestosPct ? impuestosPct + '%' : '', impuestoFijo != null ? 'cuota fija mensual' : ''].filter(Boolean).join(' + ') || (impuestosPct != null ? impuestosPct + '%' : null);
   let ads = null;
   if (conAds) {
     const dias = Math.max(1, Math.round((hasta - desde) / DIA));
@@ -169,7 +173,7 @@ export async function resumenContable(c, sellerId, desde, hasta = Date.now(), { 
   const neto = bruto - comisiones - (ads ?? 0) - (impuestos ?? 0) - costoMercaderia - envios;
   const cobertura = unidades ? (unidades - uSinCosto) / unidades : 1;
   return {
-    desde, hasta, ordenes: ordenes.length, unidades, bruto, comisiones, comisionEstimada, ads, impuestos, impuestosPct, costoMercaderia, envios, neto,
+    desde, hasta, ordenes: ordenes.length, unidades, bruto, comisiones, comisionEstimada, ads, impuestos, impuestosPct, impuestosDetalle, costoMercaderia, envios, neto,
     margen: bruto ? (neto / bruto) * 100 : 0, cobertura, sinCosto: [...new Set(sinCosto)].slice(0, 10), parcial: cobertura < 1 || impuestosPct == null,
     top: items.slice(0, 5).map((x) => ({ titulo: x.titulo, u: x.u, plata: x.plata })),
   };
